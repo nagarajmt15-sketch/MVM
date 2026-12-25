@@ -1,11 +1,53 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MVM Studio – Studio Manager</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Fraunces:wght@600&display=swap">
-<link rel="stylesheet" href="style.css"></head><body>
-<div id="app"><aside id="side"><div class="brand"><b>MVM</b> Studio<small>Salem</small></div><nav id="nav"></nav></aside>
-<main><header><button id="burger" aria-label="Menu">☰</button><h1 id="title"></h1><input id="q" placeholder="Search this page…"><button class="btn sm" id="modeBtn">Offline Demo</button><button class="btn gold" id="portalBtn">Customer portal</button></header><section id="view"></section></main></div>
-<div id="portal" hidden></div><div id="modal" hidden></div><div id="toast"></div>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
-<script src="core.js"></script>
-<script src="script.js"></script></body></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MVM Studio – Studio Manager</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Fraunces:wght@600&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <aside id="side">
+      <div class="brand"><b>MVM</b> Studio<small>Salem</small></div>
+      <nav id="nav" aria-label="Studio navigation">
+        <div class="nav-group" data-group="admin">
+          <div class="nav-label">Admin / CRM</div>
+          <div class="nav-links" id="navAdmin"></div>
+        </div>
+        <div class="nav-group" data-group="ops">
+          <div class="nav-label">Editor &amp; Ops</div>
+          <div class="nav-links" id="navOps"></div>
+        </div>
+        <div class="nav-group" data-group="portal">
+          <div class="nav-label">Portal</div>
+          <div class="nav-links" id="navPortal"></div>
+        </div>
+      </nav>
+    </aside>
+    <main>
+      <header>
+        <button id="burger" type="button" aria-label="Menu">☰</button>
+        <h1 id="title"></h1>
+        <input id="q" placeholder="Search this page…" aria-label="Search this page">
+        <button class="btn sm" id="remBtn" type="button" aria-haspopup="dialog" aria-controls="remDrawer">
+          Reminders <span class="rem-count" id="remCount">0</span>
+        </button>
+        <button class="btn sm" id="modeBtn" type="button">Demo Mode (Local)</button>
+        <button class="btn gold" id="portalBtn" type="button">Customer portal</button>
+      </header>
+      <div id="errBanner" class="err-banner" role="alert" hidden></div>
+      <section id="view"></section>
+    </main>
+  </div>
+  <div id="remDrawer" class="drawer-backdrop" hidden></div>
+  <div id="portal" hidden></div>
+  <div id="modal" hidden></div>
+  <div id="toast"></div>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
+  <script src="core.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>

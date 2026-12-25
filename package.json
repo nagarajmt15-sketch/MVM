@@ -11,6 +11,9 @@
     "setup:admins": "node server/src/scripts/setup-admins.js",
     "test": "node --test server/tests/*.test.js",
     "test:db": "node --test server/tests/*.db.test.js",
+    "db:up": "docker compose up -d",
+    "db:down": "docker compose down",
+    "db:logs": "docker compose logs -f postgres",
     "lint:syntax": "node --check core.js && node --check script.js && node --check server/src/server.js && node --check server/src/app.js"
   },
   "engines": {

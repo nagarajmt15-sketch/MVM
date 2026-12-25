@@ -5,12 +5,13 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: mvm_app
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mvm_local_dev_pw}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: mvm_studio
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - mvm_pgdata:/var/lib/postgresql/data
+      - ./server/docker/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U mvm_app -d mvm_studio"]
       interval: 5s

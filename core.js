@@ -41,6 +41,49 @@
     n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
   );
 
+  const NAV_GROUPS = [
+    {
+      id: 'admin',
+      label: 'Admin / CRM',
+      items: [
+        'Dashboard',
+        'Customers',
+        'Enquiries',
+        'Quotations',
+        'Packages',
+        'Events & Bookings',
+        'Calendar',
+        'Payments & Invoices',
+        'Expenses',
+        'Reports & Analytics',
+        'Staff Management',
+        'Freelancers',
+        'Vendors',
+        'Settings'
+      ]
+    },
+    {
+      id: 'ops',
+      label: 'Editor & Ops',
+      items: [
+        'Crew Management',
+        'Equipment Inventory',
+        'Equipment Checklist',
+        'Photo Management',
+        'Album Management',
+        'Video Editing',
+        'Graphic Design',
+        'Task Management',
+        'Editors'
+      ]
+    },
+    {
+      id: 'portal',
+      label: 'Portal',
+      items: ['Customer Portal']
+    }
+  ];
+
   // ---------- Helpers ----------
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({
@@ -69,13 +112,15 @@
 
   function pill(label) {
     const s = String(label ?? '');
-    const cls = /Paid|Done|Complete|Approved|Delivered|Available|Good|Packed|Accepted|Confirmed|Converted|Active/.test(s)
+    const cls = /Paid|Done|Complete|Approved|Delivered|Available|Good|Packed|Accepted|Confirmed|Converted|Active|No Clash|Clear/.test(s)
       ? 'ok'
-      : /Pending|Review|Progress|Partial|Advance|Busy|Fair|Awaiting|New|Contacted|Quoted|Draft|Sent|Tentative/.test(s)
-        ? 'warn'
-        : /Revision|Damaged|Overdue|Repair|Inactive|Rejected|Lost|Cancelled|Expired/.test(s)
-          ? 'bad'
-          : '';
+      : /Overdue|Revision|Damaged|Repair|Inactive|Rejected|Lost|Cancelled|Expired|Clash|Conflict/.test(s)
+        ? 'bad'
+        : /Scheduled|Sent|Contacted|Editing|QC Review|Client Selection|In Progress/.test(s)
+          ? 'info'
+          : /Pending|Review|Progress|Partial|Advance|Busy|Fair|Awaiting|New|Quoted|Draft|Tentative|Due Today|Alternate Date|Follow-up|Action Needed|Unpaid/.test(s)
+            ? 'warn'
+            : '';
     return `<span class="pill ${cls}">${esc(s)}</span>`;
   }
 
@@ -174,6 +219,9 @@
         email: String(data.email || '').trim(),
         type: String(data.type || 'Wedding').trim(),
         date: data.date || todayISO(),
+        followUpStatus: ['None', 'Scheduled', 'Due Today', 'Overdue', 'Done'].includes(data.followUpStatus) ? data.followUpStatus : 'None',
+        followUpDate: data.followUpDate || '',
+        followUpNote: String(data.followUpNote || '').trim(),
         notes: String(data.notes || '').trim(),
         createdAt: data.createdAt || ts,
         updatedAt: data.updatedAt || ts
@@ -208,10 +256,14 @@
         email: String(data.email || '').trim(),
         eventType: String(data.eventType || 'Wedding').trim(),
         eventDate: data.eventDate || todayISO(),
+        eventTime: String(data.eventTime || '09:00 – 18:00').trim(),
         location: String(data.location || 'Salem').trim(),
         source: String(data.source || 'Walk-in').trim(),
         budget: Math.max(0, Number(data.budget) || 0),
         status: ['New', 'Contacted', 'Quoted', 'Converted', 'Lost'].includes(data.status) ? data.status : 'New',
+        followUpStatus: ['Pending', 'Scheduled', 'Due Today', 'Overdue', 'Done', 'Alternate Date Requested'].includes(data.followUpStatus) ? data.followUpStatus : 'Pending',
+        followUpDate: data.followUpDate || '',
+        followUpNote: String(data.followUpNote || '').trim(),
         notes: String(data.notes || '').trim(),
         createdAt: data.createdAt || ts,
         updatedAt: data.updatedAt || ts
@@ -241,6 +293,7 @@
         eventName: String(data.eventName || '').trim(),
         eventType: String(data.eventType || 'Wedding').trim(),
         eventDate: data.eventDate || todayISO(),
+        eventTime: String(data.eventTime || '09:00 – 18:00').trim(),
         location: String(data.location || 'Salem').trim(),
         items,
         discount: totals.discount,
@@ -253,6 +306,7 @@
         notes: String(data.notes || '').trim(),
         revision: Math.max(1, Math.floor(Number(data.revision) || 1)),
         history: Array.isArray(data.history) ? deepClone(data.history) : [],
+        whatsappShares: Array.isArray(data.whatsappShares) ? deepClone(data.whatsappShares) : [],
         createdAt: data.createdAt || ts,
         updatedAt: data.updatedAt || ts
       };
@@ -270,6 +324,9 @@
         packageName: String(data.packageName || 'Standard').trim(),
         eventId: data.eventId || '',
         status: ['Confirmed', 'Tentative', 'Completed', 'Cancelled'].includes(data.status) ? data.status : 'Confirmed',
+        followUpStatus: ['None', 'Scheduled', 'Due Today', 'Overdue', 'Done'].includes(data.followUpStatus) ? data.followUpStatus : 'None',
+        followUpDate: data.followUpDate || '',
+        followUpNote: String(data.followUpNote || '').trim(),
         total: Math.max(0, Number(data.total) || 0),
         notes: String(data.notes || '').trim(),
         createdAt: data.createdAt || ts,
@@ -282,9 +339,10 @@
         ? data.dates.map(d => ({
             id: d.id || nextId('dt'),
             date: d.date || d.d || todayISO(),
-            type: d.type || d.t || 'Wedding'
+            type: d.type || d.t || 'Wedding',
+            time: String(d.time || d.eventTime || '09:00 – 21:00').trim()
           }))
-        : [{ id: nextId('dt'), date: todayISO(), type: 'Wedding' }];
+        : [{ id: nextId('dt'), date: todayISO(), type: 'Wedding', time: '09:00 – 21:00' }];
       return {
         id: data.id || nextId('ev'),
         customerId: data.customerId || '',
@@ -542,7 +600,34 @@
         email: String(data.email || 'hello@mvmstudio.in').trim(),
         address: String(data.address || 'Salem, Tamil Nadu').trim(),
         gst: String(data.gst || '').trim(),
+        whatsappCounterEnabled: !!data.whatsappCounterEnabled,
+        whatsappShareCount: Math.max(0, Math.floor(Number(data.whatsappShareCount) || 0)),
         updatedAt: data.updatedAt || nowISO()
+      };
+    },
+    communicationLog(data = {}) {
+      return {
+        id: data.id || nextId('com'),
+        channel: String(data.channel || 'WhatsApp').trim(),
+        entity: String(data.entity || 'quotation').trim(),
+        entityId: String(data.entityId || '').trim(),
+        recipientName: String(data.recipientName || '').trim(),
+        phone: String(data.phone || '').trim(),
+        summary: String(data.summary || '').trim(),
+        method: String(data.method || 'wa.me').trim(),
+        sentAt: data.sentAt || nowISO()
+      };
+    },
+    customReminder(data = {}) {
+      return {
+        id: data.id || nextId('rem'),
+        module: ['Enquiries', 'Calendar', 'Invoices', 'Photo / Editor'].includes(data.module) ? data.module : 'Enquiries',
+        title: String(data.title || '').trim(),
+        detail: String(data.detail || '').trim(),
+        dueDate: data.dueDate || todayISO(),
+        targetId: String(data.targetId || '').trim(),
+        done: !!data.done,
+        createdAt: data.createdAt || nowISO()
       };
     },
     partner(data = {}) {
@@ -651,10 +736,14 @@
         email: 'meena.s@gmail.com',
         eventType: 'Engagement',
         eventDate: '2026-12-22',
+        eventTime: '17:00 – 22:00',
         location: 'Hotel Cenneys Gateway, Salem',
         source: 'Instagram',
         budget: 100000,
         status: 'Quoted',
+        followUpStatus: 'Due Today',
+        followUpDate: '2026-12-25',
+        followUpNote: 'Confirm quote revision & advance',
         notes: 'Interested in Standard package plus extra candid hour.'
       }),
       models.enquiry({
@@ -665,10 +754,14 @@
         email: 'santhosh.d@gmail.com',
         eventType: 'Wedding',
         eventDate: '2027-02-20',
+        eventTime: '07:00 – 15:00',
         location: 'Kongu Mahal, Erode',
         source: 'Referral',
         budget: 300000,
         status: 'New',
+        followUpStatus: 'Scheduled',
+        followUpDate: '2026-12-27',
+        followUpNote: 'Share Premium Wedding brochure',
         notes: 'Referred by Arjun Kumar. Needs drone coverage.'
       })
     ];
@@ -824,6 +917,7 @@
 
   function buildBookingsForEvents(events) {
     const pkgByName = { Basic: 'pkg_basic', Standard: 'pkg_standard', Premium: 'pkg_premium' };
+    const defaultFollowUp = { ev_1: 'Scheduled', ev_3: 'Overdue' };
     return events.map((e, i) => {
       const bookingId = e.bookingId || `bk_${i + 1}`;
       e.bookingId = bookingId;
@@ -840,6 +934,7 @@
         packageName: e.pkg,
         eventId: e.id,
         status: 'Confirmed',
+        followUpStatus: defaultFollowUp[e.id] || 'None',
         total: e.total
       });
     });
@@ -850,25 +945,25 @@
     idCounters = { code_QT_2026: 1, code_BK_2026: 5 };
 
     const customers = [
-      ['cust_arjun', 'Arjun Kumar', '98430 12345', 'arjun.k@gmail.com', 'Wedding', '2026-12-10'],
-      ['cust_priya', 'Priya Ramesh', '97890 44210', 'priya.r@gmail.com', 'Engagement', '2026-12-05'],
-      ['cust_suresh', 'Suresh Babu', '98940 55671', 'suresh.b@yahoo.in', 'Reception', '2026-12-18'],
-      ['cust_divya', 'Divya Lakshmi', '96001 23987', 'divya.l@gmail.com', 'Pre-wedding', '2026-11-29'],
-      ['cust_karthik', 'Karthik Raja', '99427 66012', 'karthik.r@gmail.com', 'Wedding', '2027-01-14'],
-      ['cust_meena', 'Meena Sundar', '94434 78120', 'meena.s@gmail.com', 'Engagement', '2026-12-22']
-    ].map(([id, name, phone, email, type, date]) =>
-      models.customer({ id, name, phone, email, type, date })
+      ['cust_arjun', 'Arjun Kumar', '98430 12345', 'arjun.k@gmail.com', 'Wedding', '2026-12-10', 'Scheduled', '2026-12-26'],
+      ['cust_priya', 'Priya Ramesh', '97890 44210', 'priya.r@gmail.com', 'Engagement', '2026-12-05', 'Done', ''],
+      ['cust_suresh', 'Suresh Babu', '98940 55671', 'suresh.b@yahoo.in', 'Reception', '2026-12-18', 'Overdue', '2026-12-23'],
+      ['cust_divya', 'Divya Lakshmi', '96001 23987', 'divya.l@gmail.com', 'Pre-wedding', '2026-11-29', 'Done', ''],
+      ['cust_karthik', 'Karthik Raja', '99427 66012', 'karthik.r@gmail.com', 'Wedding', '2027-01-14', 'Scheduled', '2026-12-29'],
+      ['cust_meena', 'Meena Sundar', '94434 78120', 'meena.s@gmail.com', 'Engagement', '2026-12-22', 'Due Today', '2026-12-25']
+    ].map(([id, name, phone, email, type, date, followUpStatus, followUpDate]) =>
+      models.customer({ id, name, phone, email, type, date, followUpStatus, followUpDate })
     );
 
     const packages = seedPackages();
     const { enquiries, quotations } = seedEnquiriesAndQuotes();
 
     const events = [
-      models.event({ id: 'ev_1', customerId: 'cust_arjun', packageId: 'pkg_premium', packageVersion: 1, name: 'Arjun & Kavya Wedding', location: 'Sri Vinayaga Mahal, Salem', pkg: 'Premium', total: 285000, dates: [{ id: 'dt_1a', date: '2026-12-10', type: 'Wedding' }, { id: 'dt_1b', date: '2026-12-11', type: 'Reception' }] }),
-      models.event({ id: 'ev_2', customerId: 'cust_priya', packageId: 'pkg_standard', packageVersion: 1, name: 'Priya Engagement', location: 'Hotel Grand Estancia, Salem', pkg: 'Standard', total: 95000, dates: [{ id: 'dt_2a', date: '2026-12-05', type: 'Engagement' }] }),
-      models.event({ id: 'ev_3', customerId: 'cust_suresh', packageId: 'pkg_standard', packageVersion: 1, name: 'Suresh Reception', location: 'Kandhan Mahal, Attur', pkg: 'Standard', total: 120000, dates: [{ id: 'dt_3a', date: '2026-12-18', type: 'Reception' }] }),
-      models.event({ id: 'ev_4', customerId: 'cust_divya', packageId: 'pkg_basic', packageVersion: 1, name: 'Divya Pre-wedding', location: 'Yercaud Lake', pkg: 'Basic', total: 45000, dates: [{ id: 'dt_4a', date: '2026-11-29', type: 'Pre-wedding' }] }),
-      models.event({ id: 'ev_5', customerId: 'cust_karthik', packageId: 'pkg_premium', packageVersion: 1, name: 'Karthik Wedding', location: 'Sri Murugan Mahal, Namakkal', pkg: 'Premium', total: 310000, dates: [{ id: 'dt_5a', date: '2027-01-14', type: 'Wedding' }, { id: 'dt_5b', date: '2027-01-15', type: 'Reception' }] })
+      models.event({ id: 'ev_1', customerId: 'cust_arjun', packageId: 'pkg_premium', packageVersion: 1, name: 'Arjun & Kavya Wedding', location: 'Sri Vinayaga Mahal, Salem', pkg: 'Premium', total: 285000, dates: [{ id: 'dt_1a', date: '2026-12-10', type: 'Wedding', time: '06:30 – 14:30' }, { id: 'dt_1b', date: '2026-12-11', type: 'Reception', time: '18:00 – 22:30' }] }),
+      models.event({ id: 'ev_2', customerId: 'cust_priya', packageId: 'pkg_standard', packageVersion: 1, name: 'Priya Engagement', location: 'Hotel Grand Estancia, Salem', pkg: 'Standard', total: 95000, dates: [{ id: 'dt_2a', date: '2026-12-05', type: 'Engagement', time: '10:00 – 15:00' }] }),
+      models.event({ id: 'ev_3', customerId: 'cust_suresh', packageId: 'pkg_standard', packageVersion: 1, name: 'Suresh Reception', location: 'Kandhan Mahal, Attur', pkg: 'Standard', total: 120000, dates: [{ id: 'dt_3a', date: '2026-12-18', type: 'Reception', time: '17:30 – 22:30' }] }),
+      models.event({ id: 'ev_4', customerId: 'cust_divya', packageId: 'pkg_basic', packageVersion: 1, name: 'Divya Pre-wedding', location: 'Yercaud Lake', pkg: 'Basic', total: 45000, dates: [{ id: 'dt_4a', date: '2026-11-29', type: 'Pre-wedding', time: '06:00 – 11:30' }] }),
+      models.event({ id: 'ev_5', customerId: 'cust_karthik', packageId: 'pkg_premium', packageVersion: 1, name: 'Karthik Wedding', location: 'Sri Murugan Mahal, Namakkal', pkg: 'Premium', total: 310000, dates: [{ id: 'dt_5a', date: '2027-01-14', type: 'Wedding', time: '07:00 – 15:00' }, { id: 'dt_5b', date: '2027-01-15', type: 'Reception', time: '18:00 – 22:00' }] })
     ];
 
     const bookings = buildBookingsForEvents(events);
@@ -957,6 +1052,9 @@
       invoices, expenses, photoAssets, photoSelections, photoWorkflows,
       staff, equipment, assignments, checklists, albums, videos, designs, tasks,
       partners, partnerAssignments, partnerPayments,
+      communicationLogs: [],
+      reminderStates: {},
+      customReminders: [],
       activities, settings: models.settings()
     };
   }
@@ -1042,6 +1140,9 @@
       designs: Array.isArray(saved.designs) ? saved.designs.map(models.design) : [],
       tasks: Array.isArray(saved.tasks) ? saved.tasks.map(models.task) : [],
       partners, partnerAssignments, partnerPayments,
+      communicationLogs: Array.isArray(saved.communicationLogs) ? saved.communicationLogs.map(models.communicationLog) : [],
+      reminderStates: saved.reminderStates && typeof saved.reminderStates === 'object' ? saved.reminderStates : {},
+      customReminders: Array.isArray(saved.customReminders) ? saved.customReminders.map(models.customReminder) : [],
       activities: Array.isArray(saved.activities) ? saved.activities.map(models.activity) : [],
       settings: models.settings(saved.settings || {})
     };
@@ -1147,6 +1248,9 @@
           email: patch.email !== undefined ? String(patch.email).trim() : c.email,
           type: patch.type !== undefined ? String(patch.type).trim() : c.type,
           date: patch.date !== undefined ? patch.date : c.date,
+          followUpStatus: patch.followUpStatus !== undefined ? patch.followUpStatus : c.followUpStatus,
+          followUpDate: patch.followUpDate !== undefined ? patch.followUpDate : c.followUpDate,
+          followUpNote: patch.followUpNote !== undefined ? String(patch.followUpNote).trim() : c.followUpNote,
           notes: patch.notes !== undefined ? String(patch.notes).trim() : c.notes,
           updatedAt: nowISO()
         });
@@ -1427,6 +1531,75 @@
         logActivity('booking', 'booking', created.bookingId, `Converted ${q.quoteNumber} to booking`);
         persist('quotations:convert');
         return { ok: true, event: created, booking: services.bookings.get(created.bookingId) };
+      },
+      buildWhatsAppMessage(id) {
+        const q = services.quotations.get(id);
+        if (!q) return '';
+        const c = services.customers.get(q.customerId);
+        const enq = q.enquiryId ? services.enquiries.get(q.enquiryId) : null;
+        const studio = services.settings.get();
+        const clientName = c ? c.name : (enq ? enq.name : 'Client');
+        const lines = [
+          `*${studio.studioName} – Quotation ${q.quoteNumber} (Rev ${q.revision})*`,
+          `Hello ${clientName},`,
+          `Event: ${q.eventName || q.eventType} (${q.eventDate}${q.eventTime ? ', ' + q.eventTime : ''})`,
+          `Venue: ${q.location || 'Salem'}`,
+          `Package: ${q.packageName} (v${q.packageVersion})`,
+          '',
+          '*Breakdown:*',
+          ...q.items.map(it => `• ${it.label} × ${it.qty}: ${INR(it.qty * it.unitPrice)}`),
+          ...(q.discount ? [`Discount: -${INR(q.discount)}`] : []),
+          ...(q.tax ? [`Tax (${q.taxPct}%): ${INR(q.tax)}`] : []),
+          `*Total: ${INR(q.total)}*`,
+          ...(q.validUntil ? [`Valid until: ${q.validUntil}`] : []),
+          ...(q.notes ? [`Note: ${q.notes}`] : []),
+          '',
+          `Contact: ${studio.phone}`
+        ];
+        return lines.join('\n');
+      },
+      shareWhatsApp(id, { phone = '', message = '', markSent = true, method = 'wa.me' } = {}) {
+        const q = services.quotations.get(id);
+        if (!q) return { ok: false, error: 'Quotation not found.' };
+        const c = services.customers.get(q.customerId);
+        const enq = q.enquiryId ? services.enquiries.get(q.enquiryId) : null;
+        const recipientName = c ? c.name : (enq ? enq.name : 'Client');
+        const targetPhone = String(phone || (c && c.phone) || (enq && enq.phone) || '').trim();
+        const text = String(message || services.quotations.buildWhatsAppMessage(id)).trim();
+        const digits = targetPhone.replace(/\D/g, '');
+        const waDigits = digits.length === 10 ? `91${digits}` : digits;
+        const waUrl = `https://wa.me/${waDigits}?text=${encodeURIComponent(text)}`;
+
+        if (!Array.isArray(q.whatsappShares)) q.whatsappShares = [];
+        const entry = models.communicationLog({
+          channel: 'WhatsApp',
+          entity: 'quotation',
+          entityId: q.id,
+          recipientName,
+          phone: targetPhone,
+          summary: `${q.quoteNumber} (Rev ${q.revision}) · ${INR(q.total)}`,
+          method
+        });
+        q.whatsappShares.unshift({
+          id: entry.id,
+          phone: targetPhone,
+          method,
+          messagePreview: text.slice(0, 140),
+          sentAt: entry.sentAt
+        });
+        if (!Array.isArray(state.communicationLogs)) state.communicationLogs = [];
+        state.communicationLogs.unshift(entry);
+        if (state.communicationLogs.length > 200) state.communicationLogs.length = 200;
+
+        if (state.settings && state.settings.whatsappCounterEnabled) {
+          state.settings.whatsappShareCount = (Number(state.settings.whatsappShareCount) || 0) + 1;
+        }
+        if (markSent && q.status === 'Draft') {
+          services.quotations.setStatus(q.id, 'Sent');
+        }
+        logActivity('whatsapp', 'quotation', q.id, `Shared ${q.quoteNumber} via WhatsApp to ${recipientName}${targetPhone ? ' (' + targetPhone + ')' : ''}`);
+        persist('quotations:whatsapp');
+        return { ok: true, entry, waUrl };
       }
     },
 
@@ -1441,6 +1614,17 @@
         b.updatedAt = nowISO();
         logActivity('booking', 'booking', b.id, `Booking ${b.bookingCode} marked ${status}`);
         persist('bookings:status');
+        return b;
+      },
+      updateFollowUp(id, { followUpStatus, followUpDate, followUpNote } = {}) {
+        const b = services.bookings.get(id);
+        if (!b) return null;
+        if (followUpStatus !== undefined) b.followUpStatus = followUpStatus;
+        if (followUpDate !== undefined) b.followUpDate = followUpDate;
+        if (followUpNote !== undefined) b.followUpNote = String(followUpNote || '').trim();
+        b.updatedAt = nowISO();
+        logActivity('followup', 'booking', b.id, `Booking ${b.bookingCode} follow-up set to ${b.followUpStatus}`);
+        persist('bookings:followUp');
         return b;
       }
     },
@@ -1530,10 +1714,10 @@
         persist('events:update');
         return ev;
       },
-      addDate(id, date, type = 'Wedding') {
+      addDate(id, date, type = 'Wedding', time = '09:00 – 21:00') {
         const ev = services.events.get(id);
         if (!ev) return null;
-        ev.dates.push({ id: nextId('dt'), date, type });
+        ev.dates.push({ id: nextId('dt'), date, type, time: String(time || '09:00 – 21:00').trim() });
         ev.updatedAt = nowISO();
         logActivity('update', 'event', ev.id, `Added ${type} (${date}) to ${ev.name}`);
         persist('events:addDate');
@@ -2009,11 +2193,266 @@
           email: patch.email !== undefined ? String(patch.email).trim() : state.settings.email,
           address: patch.address !== undefined ? String(patch.address).trim() : state.settings.address,
           gst: patch.gst !== undefined ? String(patch.gst).trim() : state.settings.gst,
+          whatsappCounterEnabled: patch.whatsappCounterEnabled !== undefined ? !!patch.whatsappCounterEnabled : !!state.settings.whatsappCounterEnabled,
+          whatsappShareCount: patch.whatsappShareCount !== undefined ? Math.max(0, Math.floor(Number(patch.whatsappShareCount) || 0)) : (Number(state.settings.whatsappShareCount) || 0),
           updatedAt: nowISO()
         });
         logActivity('settings', 'settings', 'studio', 'Updated studio settings');
         persist('settings:update');
         return state.settings;
+      }
+    },
+
+    calendar: {
+      checkClash(date, excludeEventId = '') {
+        const target = String(date || '').trim();
+        if (!target) return { hasClash: false, clashes: [], softLeads: [] };
+        const clashes = [];
+        for (const ev of state.events) {
+          if (excludeEventId && ev.id === excludeEventId) continue;
+          const bk = services.bookings.byEvent(ev.id);
+          if (bk && bk.status === 'Cancelled') continue;
+          const matchedDates = (ev.dates || []).filter(d => d.date === target);
+          for (const md of matchedDates) {
+            clashes.push({
+              eventId: ev.id,
+              bookingId: bk ? bk.id : '',
+              bookingCode: bk ? bk.bookingCode : '',
+              status: bk ? bk.status : 'Confirmed',
+              eventName: ev.name,
+              customerName: services.events.customerName(ev),
+              location: ev.location || 'Salem',
+              type: md.type || 'Wedding',
+              date: md.date,
+              time: md.time || '09:00 – 21:00'
+            });
+          }
+        }
+        const softLeads = [
+          ...state.enquiries
+            .filter(e => e.eventDate === target && e.status !== 'Converted' && e.status !== 'Lost')
+            .map(e => ({ kind: 'Enquiry', id: e.id, label: `${e.name} (${e.eventType})`, time: e.eventTime || '09:00 – 18:00', status: e.status })),
+          ...state.quotations
+            .filter(q => q.eventDate === target && q.status !== 'Converted' && q.status !== 'Rejected' && q.status !== 'Expired')
+            .map(q => ({ kind: 'Quotation', id: q.id, label: `${q.quoteNumber} · ${q.eventName || q.packageName}`, time: q.eventTime || '09:00 – 18:00', status: q.status }))
+        ];
+        return { hasClash: clashes.length > 0, clashes, softLeads };
+      },
+      suggestAlternateDates(date, count = 4, excludeEventId = '') {
+        const base = /^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) ? new Date(date + 'T00:00:00') : new Date();
+        const picks = [];
+        const offsets = [1, 2, 3, -1, 4, 5, 6, 7, -2, 8, 9, 10, 14];
+        for (const off of offsets) {
+          if (picks.length >= count) break;
+          const d = new Date(base);
+          d.setDate(d.getDate() + off);
+          const iso = d.toISOString().slice(0, 10);
+          if (!services.calendar.checkClash(iso, excludeEventId).hasClash) {
+            picks.push(iso);
+          }
+        }
+        return picks;
+      }
+    },
+
+    communication: {
+      list: (limit = 50) => (state.communicationLogs || []).slice(0, limit),
+      byEntity: entityId => (state.communicationLogs || []).filter(l => l.entityId === entityId)
+    },
+
+    reminders: {
+      isDone: key => !!(state.reminderStates && state.reminderStates[key]),
+      toggleDone(key) {
+        if (!state.reminderStates) state.reminderStates = {};
+        if (state.reminderStates[key]) delete state.reminderStates[key];
+        else state.reminderStates[key] = nowISO();
+        persist('reminders:toggle');
+        return !!state.reminderStates[key];
+      },
+      addCustom(data) {
+        if (!Array.isArray(state.customReminders)) state.customReminders = [];
+        const r = models.customReminder(data);
+        state.customReminders.unshift(r);
+        logActivity('reminder', 'reminder', r.id, `Added reminder: ${r.title} (${r.module})`);
+        persist('reminders:add');
+        return r;
+      },
+      removeCustom(id) {
+        if (!Array.isArray(state.customReminders)) return false;
+        const idx = state.customReminders.findIndex(r => r.id === id);
+        if (idx === -1) return false;
+        state.customReminders.splice(idx, 1);
+        persist('reminders:remove');
+        return true;
+      },
+      list(moduleFilter = 'All') {
+        const today = todayISO();
+        const items = [];
+
+        // 1. Enquiries
+        for (const e of state.enquiries) {
+          if (e.status === 'Converted' || e.status === 'Lost') continue;
+          const fu = e.followUpStatus || 'Pending';
+          if (fu === 'Done') continue;
+          const isOverdue = fu === 'Overdue' || (e.followUpDate && e.followUpDate < today);
+          const urgency = isOverdue ? 'Overdue' : (fu === 'Due Today' || e.followUpDate === today || fu === 'Alternate Date Requested') ? 'Due Today' : 'Action Needed';
+          items.push({
+            key: `enq:${e.id}`,
+            module: 'Enquiries',
+            targetId: e.id,
+            title: `Follow up: ${e.name} (${e.eventType})`,
+            detail: `${e.status} · Follow-up: ${fu}${e.followUpDate ? ' (' + e.followUpDate + ')' : ''} · Event ${e.eventDate}${e.followUpNote ? ' · ' + e.followUpNote : ''}`,
+            dueDate: e.followUpDate || e.eventDate,
+            urgency,
+            actionLabel: 'Open Enquiry'
+          });
+        }
+
+        // 2. Calendar (upcoming events & date clashes)
+        const seenClashDates = new Set();
+        for (const ev of state.events) {
+          const bk = services.bookings.byEvent(ev.id);
+          if (bk && bk.status === 'Cancelled') continue;
+          for (const d of (ev.dates || [])) {
+            const clash = services.calendar.checkClash(d.date, ev.id);
+            if (clash.hasClash && !seenClashDates.has(d.date)) {
+              seenClashDates.add(d.date);
+              items.push({
+                key: `cal-clash:${d.date}`,
+                module: 'Calendar',
+                targetId: ev.id,
+                title: `Date clash on ${d.date}`,
+                detail: `${ev.name} (${d.time || '09:00 – 21:00'}) overlaps ${clash.clashes.map(c => c.eventName).join(', ')}`,
+                dueDate: d.date,
+                urgency: 'Overdue',
+                actionLabel: 'Open Calendar'
+              });
+            }
+          }
+          const primaryDate = (ev.dates[0] || {}).date || '';
+          const diffDays = primaryDate ? Math.round((new Date(primaryDate + 'T00:00:00') - new Date(today + 'T00:00:00')) / 86400000) : 999;
+          if ((bk && bk.status === 'Tentative') || (diffDays >= 0 && diffDays <= 21) || (bk && (bk.followUpStatus === 'Due Today' || bk.followUpStatus === 'Overdue'))) {
+            items.push({
+              key: `cal:${ev.id}`,
+              module: 'Calendar',
+              targetId: ev.id,
+              title: `${ev.name} (${(ev.dates[0] || {}).type || 'Event'})`,
+              detail: `${primaryDate} (${(ev.dates[0] || {}).time || '09:00 – 21:00'}) · ${ev.location}${bk ? ' · ' + bk.status : ''}`,
+              dueDate: primaryDate,
+              urgency: (bk && bk.followUpStatus === 'Overdue') ? 'Overdue' : diffDays <= 3 ? 'Due Today' : 'Scheduled',
+              actionLabel: 'Open Calendar'
+            });
+          }
+        }
+
+        // 3. Invoices
+        for (const inv of state.invoices) {
+          if (inv.status === 'Void' || inv.status === 'Paid') continue;
+          const ev = services.events.get(inv.eventId);
+          const bal = ev ? services.events.balance(ev.id) : inv.total;
+          if (bal <= 0) continue;
+          const c = services.customers.get(inv.customerId);
+          const isOverdue = inv.dueDate && inv.dueDate < today;
+          items.push({
+            key: `inv:${inv.id}`,
+            module: 'Invoices',
+            targetId: inv.eventId,
+            invoiceId: inv.id,
+            title: `${inv.invoiceNumber} · ${c ? c.name : 'Client'} (${INR(bal)} due)`,
+            detail: `${inv.status} · Due ${inv.dueDate || '—'}${ev ? ' · ' + ev.name : ''}`,
+            dueDate: inv.dueDate || today,
+            urgency: isOverdue ? 'Overdue' : 'Action Needed',
+            actionLabel: 'Open Invoices'
+          });
+        }
+
+        // 4. Photo / Editor stages
+        for (const wf of state.photoWorkflows) {
+          if (wf.stage === 'Delivered') continue;
+          const ev = services.events.get(wf.eventId);
+          const ed = wf.editorId ? (services.partners.get(wf.editorId) || services.staff.get(wf.editorId)) : null;
+          items.push({
+            key: `pho:${wf.eventId}`,
+            module: 'Photo / Editor',
+            targetId: wf.eventId,
+            subTarget: 'photo',
+            title: `Photo stage: ${ev ? ev.name : wf.eventId} (${wf.stage})`,
+            detail: `QC: ${wf.qcStatus} · Editor: ${ed ? ed.name : 'Unassigned'}${wf.qcNotes ? ' · ' + wf.qcNotes : ''}`,
+            dueDate: (ev && ev.dates[0] && ev.dates[0].date) || today,
+            urgency: wf.qcStatus === 'Revision Required' ? 'Revision Required' : wf.stage === 'QC Review' ? 'Action Needed' : 'Scheduled',
+            actionLabel: 'Open Photo Stage'
+          });
+        }
+        for (const alb of state.albums) {
+          if (alb.status === 'Revision Required' || alb.status === 'Customer Review') {
+            items.push({
+              key: `alb:${alb.id}`,
+              module: 'Photo / Editor',
+              targetId: alb.eventId,
+              subTarget: 'album',
+              title: `Album: ${alb.name} (${alb.status})`,
+              detail: `Deadline: ${alb.deadline} · ${alb.pages} pages`,
+              dueDate: alb.deadline,
+              urgency: alb.status === 'Revision Required' ? 'Revision Required' : 'Action Needed',
+              actionLabel: 'Open Albums'
+            });
+          }
+        }
+        for (const vid of state.videos) {
+          if (vid.exportStatus !== 'Delivered') {
+            items.push({
+              key: `vid:${vid.id}`,
+              module: 'Photo / Editor',
+              targetId: vid.eventId,
+              subTarget: 'video',
+              title: `Video: ${vid.name} (${vid.editing} / ${vid.exportStatus})`,
+              detail: `${vid.category} · Raw footage: ${vid.rawFootage}`,
+              dueDate: today,
+              urgency: vid.editing === 'Review' ? 'Action Needed' : 'Scheduled',
+              actionLabel: 'Open Videos'
+            });
+          }
+        }
+
+        // Custom reminders
+        for (const cr of (state.customReminders || [])) {
+          items.push({
+            key: `custrem:${cr.id}`,
+            customId: cr.id,
+            module: cr.module,
+            targetId: cr.targetId || '',
+            title: cr.title,
+            detail: `${cr.detail ? cr.detail + ' · ' : ''}Due ${cr.dueDate}`,
+            dueDate: cr.dueDate,
+            urgency: cr.dueDate < today ? 'Overdue' : cr.dueDate === today ? 'Due Today' : 'Scheduled',
+            actionLabel: `Open ${cr.module}`
+          });
+        }
+
+        const rank = { Overdue: 0, 'Revision Required': 0, 'Due Today': 1, 'Action Needed': 2, Scheduled: 3 };
+        const enriched = items.map(it => ({
+          ...it,
+          done: services.reminders.isDone(it.key)
+        })).sort((a, b) => {
+          if (a.done !== b.done) return a.done ? 1 : -1;
+          const ra = rank[a.urgency] ?? 4;
+          const rb = rank[b.urgency] ?? 4;
+          if (ra !== rb) return ra - rb;
+          return String(a.dueDate || '').localeCompare(String(b.dueDate || ''));
+        });
+
+        return moduleFilter && moduleFilter !== 'All'
+          ? enriched.filter(x => x.module === moduleFilter)
+          : enriched;
+      },
+      counts() {
+        const all = services.reminders.list('All');
+        const active = all.filter(x => !x.done);
+        const byModule = { Enquiries: 0, Calendar: 0, Invoices: 0, 'Photo / Editor': 0 };
+        for (const x of active) {
+          if (byModule[x.module] !== undefined) byModule[x.module] += 1;
+        }
+        return { totalActive: active.length, totalAll: all.length, byModule };
       }
     },
 
@@ -2285,6 +2724,7 @@
   const nav = {
     items: NAV_ITEMS,
     slugs: NAV_SLUGS,
+    groups: NAV_GROUPS,
     current: () => navIndex,
     indexOf: name => NAV_ITEMS.indexOf(name),
     init(cb) {
@@ -2461,10 +2901,23 @@
         date: String(ex.expense_date).slice(0, 10), reference: ex.reference || '', notes: ex.notes || ''
       }));
       state.partners = [
-        ...(freelancers.data || []).map(x => ({ ...x, kind: 'Freelancer', defaultRate: fromPaise(x.default_rate_paise), rateUnit: x.rate_unit, blackoutDates: x.availability || [] })),
+        ...(freelancers.data || []).map(x => ({
+          ...x, kind: 'Freelancer', defaultRate: fromPaise(x.default_rate_paise), rateUnit: x.rate_unit,
+          blackoutDates: (x.availability || []).map(b => ({
+            id: b.id, startDate: String(b.start_date).slice(0, 10), endDate: String(b.end_date).slice(0, 10), reason: b.reason || 'Unavailable'
+          }))
+        })),
         ...(editors.data || []).map(x => ({ ...x, kind: 'Editor', defaultRate: fromPaise(x.default_rate_paise), rateUnit: x.rate_unit, blackoutDates: [] })),
         ...(vendors.data || []).map(x => ({ ...x, kind: 'Vendor', defaultRate: fromPaise(x.default_rate_paise), rateUnit: x.rate_unit, blackoutDates: [] }))
       ];
+      state.partnerAssignments = (freelancers.data || []).flatMap(x =>
+        (x.assignments || []).map(a => ({
+          id: a.id, partnerId: a.freelancer_id || x.id, partnerKind: 'Freelancer', eventId: a.event_id,
+          date: String(a.start_date).slice(0, 10), endDate: String(a.end_date).slice(0, 10),
+          role: a.role || '', agreedRate: fromPaise(a.agreed_rate_paise), status: a.status,
+          deliverables: a.deliverables || '', completedAt: a.completed_at || ''
+        }))
+      );
       state.photoAssets = (photos.data || []).map(a => ({
         id: a.id, eventId: a.event_id, customerId: a.client_id, originalFilename: a.original_filename,
         format: a.format, fileSizeMB: Number(a.file_size_mb || 0), resolution: a.resolution,
@@ -2476,6 +2929,9 @@
           id: a.id, type: a.action_type, entity: a.entity_type, entityId: a.entity_id, message: a.message, at: a.created_at
         }));
       }
+      if (!Array.isArray(state.communicationLogs)) state.communicationLogs = [];
+      if (!state.reminderStates || typeof state.reminderStates !== 'object') state.reminderStates = {};
+      if (!Array.isArray(state.customReminders)) state.customReminders = [];
       runtimeState.lastError = '';
     } finally {
       runtimeState.loading = false;

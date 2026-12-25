@@ -9,6 +9,27 @@
   const { $, esc, INR, ini, todayISO, fmtTime, toast, pill } = ui;
   const nav = router.items;
 
+  function showErrorBanner(msg) {
+    const b = $('#errBanner');
+    if (!b) return;
+    b.hidden = false;
+    b.innerHTML = `<span>${esc(msg)}</span><button type="button" class="btn sm" onclick="clearErrorBanner()">Dismiss</button>`;
+  }
+
+  function clearErrorBanner() {
+    const b = $('#errBanner');
+    if (!b) return;
+    b.hidden = true;
+    b.innerHTML = '';
+  }
+  window.clearErrorBanner = clearErrorBanner;
+
+  function failAction(msg, showError) {
+    toast(msg, 'err');
+    if (showError) showError(msg);
+    else showErrorBanner(msg);
+  }
+
   function updateModeIndicator() {
     const btn = $('#modeBtn');
     if (!btn) return;
@@ -17,25 +38,28 @@
       btn.textContent = runtime.state.loading ? 'Syncing…' : `API · ${who}`;
       btn.title = runtime.state.admin ? `Signed in as ${runtime.state.admin.email} (${runtime.state.admin.roleName})` : 'Server mode (not signed in)';
     } else {
-      btn.textContent = runtime.state.backendAvailable && !runtime.state.dbConnected ? 'Offline Demo (DB down)' : 'Offline Demo';
-      btn.title = 'Local browser demo mode (localStorage)';
+      btn.textContent = 'Demo Mode (Local)';
+      btn.title = runtime.state.backendAvailable && !runtime.state.dbConnected
+        ? 'Local browser demo mode (database not connected)'
+        : 'Local browser demo mode (localStorage)';
     }
   }
 
   async function runApiAction(fn, { showError } = {}) {
+    clearErrorBanner();
     try {
       await fn();
       await runtime.syncFromServer();
       renderView();
       return true;
     } catch (err) {
-      if (showError) showError(err.message);
-      else toast(err.message);
+      failAction(err.message, showError);
       return false;
     }
   }
 
   function submitModalApi(close, showError, fn, successMsg, afterFn) {
+    clearErrorBanner();
     const okBtn = $('#mok');
     const prevText = okBtn ? okBtn.textContent : '';
     if (okBtn) { okBtn.disabled = true; okBtn.textContent = 'Saving…'; }
@@ -49,6 +73,7 @@
       })
       .catch(err => {
         if (okBtn) { okBtn.disabled = false; okBtn.textContent = prevText; }
+        toast(err.message, 'err');
         showError(err.message);
       });
     return false;
@@ -62,12 +87,125 @@
   let ckEv = selEv;
   let filt = '';
   let payFilter = '';
+  let custFollowFilter = '';
   let enqFilter = '';
+  let enqFollowFilter = '';
+  let enqPayFilter = '';
   let qtFilter = '';
+  let bkStatusFilter = '';
+  let bkPayFilter = '';
+  let bkFollowFilter = '';
   let partnerFilter = '';
   let expFilter = '';
   let photoEv = selEv;
   let cat = 'All';
+  let remTab = 'All';
+
+  const leadPayStatus = e => {
+    const linkedEv = services.events.list().find(ev =>
+      (e.id && ev.enquiryId === e.id) || (e.customerId && ev.customerId === e.customerId)
+    );
+    if (linkedEv) return services.events.paymentStatus(linkedEv.id);
+    return e.status === 'Quoted' ? 'Quote Pending' : 'Pending';
+  };
+
+  function updateRemindersBadge() {
+    const badge = $('#remCount');
+    if (!badge || !services.reminders) return;
+    const c = services.reminders.counts();
+    badge.textContent = String(c.totalActive);
+    badge.classList.toggle('has-due', c.totalActive > 0);
+  }
+
+  function mountClashChecker({ dateInputId, boxId, excludeEventId = '', altFlagInputId = '', noteInputId = '' }) {
+    const dateEl = $('#' + dateInputId);
+    const boxEl = $('#' + boxId);
+    if (!dateEl || !boxEl) return { hasUnconfirmedClash: () => false };
+    let lastClashState = { hasClash: false, clashes: [], softLeads: [] };
+
+    const renderClash = () => {
+      const dateVal = String(dateEl.value || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateVal)) {
+        lastClashState = { hasClash: false, clashes: [], softLeads: [] };
+        boxEl.innerHTML = '';
+        return;
+      }
+      lastClashState = services.calendar.checkClash(dateVal, excludeEventId);
+      if (!lastClashState.hasClash) {
+        const soft = lastClashState.softLeads.length
+          ? `<div style="font-size:11.5px;color:var(--mut);margin-top:4px">Note: ${lastClashState.softLeads.length} open enquiry/quote on this date (${lastClashState.softLeads.map(s => esc(s.label)).join(', ')}).</div>`
+          : '';
+        boxEl.innerHTML = `<div class="clash-box ok"><div class="clash-title"><span>Calendar clear on ${esc(dateVal)}</span>${pill('No Clash')}</div>${soft}</div>`;
+        return;
+      }
+      const suggestions = services.calendar.suggestAlternateDates(dateVal, 4, excludeEventId);
+      boxEl.innerHTML = `
+        <div class="clash-box" role="status">
+          <div class="clash-title">
+            <span>Calendar Clash on ${esc(dateVal)}</span>
+            ${pill('Clash')}
+          </div>
+          <div class="clash-list">
+            ${lastClashState.clashes.map(c => `
+              <div class="clash-item">
+                <b>${esc(c.eventName)}</b> ${c.bookingCode ? `(${esc(c.bookingCode)})` : ''} · ${pill(c.type)}<br>
+                <span style="color:var(--mut)">Timing: <b>${esc(c.time)}</b> · Client: ${esc(c.customerName)} · ${esc(c.location)}</span>
+              </div>
+            `).join('')}
+          </div>
+          <div class="clash-actions">
+            <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:600;font-size:12px;cursor:pointer">
+              <input type="checkbox" id="${boxId}_ovr" style="width:auto"> Override &amp; Confirm this date
+            </label>
+            <button type="button" class="btn sm warn-btn" id="${boxId}_altBtn">Request Alternate Date</button>
+          </div>
+          <div id="${boxId}_altBox" class="clash-alt-chips" hidden>
+            <span style="font-size:11.5px;color:var(--mut);width:100%">Suggested open dates (click to switch) or flag alternate date requested:</span>
+            ${suggestions.map(d => `<button type="button" class="btn sm" data-pick-date="${esc(d)}">${esc(d)}</button>`).join('')}
+          </div>
+        </div>`;
+
+      const altBtn = $('#' + boxId + '_altBtn');
+      const altBox = $('#' + boxId + '_altBox');
+      if (altBtn && altBox) {
+        altBtn.onclick = () => {
+          altBox.hidden = !altBox.hidden;
+          if (altFlagInputId && $('#' + altFlagInputId)) {
+            $('#' + altFlagInputId).value = 'Alternate Date Requested';
+          }
+          if (noteInputId && $('#' + noteInputId)) {
+            const curNote = $('#' + noteInputId).value.trim();
+            const clashNames = lastClashState.clashes.map(c => `${c.eventName} (${c.time})`).join(', ');
+            const msg = `Requested alternate date due to clash on ${dateVal} with ${clashNames}.`;
+            if (!curNote.includes('alternate date')) {
+              $('#' + noteInputId).value = curNote ? `${curNote} | ${msg}` : msg;
+            }
+          }
+          toast('Alternate date options shown & request noted');
+        };
+        altBox.querySelectorAll('[data-pick-date]').forEach(btn => {
+          btn.onclick = () => {
+            dateEl.value = btn.getAttribute('data-pick-date') || dateVal;
+            renderClash();
+            toast(`Switched date to ${dateEl.value}`);
+          };
+        });
+      }
+    };
+
+    dateEl.addEventListener('input', renderClash);
+    dateEl.addEventListener('change', renderClash);
+    renderClash();
+
+    return {
+      refresh: renderClash,
+      hasUnconfirmedClash: () => {
+        if (!lastClashState.hasClash) return false;
+        const ovr = $('#' + boxId + '_ovr');
+        return !(ovr && ovr.checked);
+      }
+    };
+  }
 
   const tbl = (headers, rows) =>
     `<div class="tbl-wrap"><table><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr>${
@@ -133,11 +271,14 @@
       const moCounts = moKeys.map(k => evs.filter(e => e.dates.some(d => d.date && d.date.startsWith(k))).length);
       const maxMo = Math.max(1, ...moCounts);
       const activities = services.activity.list(5);
+      const upcomingEvents = [...evs].sort((a, b) =>
+        ((a.dates[0] || {}).date || '9999-12-31').localeCompare((b.dates[0] || {}).date || '9999-12-31')
+      );
 
       return `<div class="grid g4">${st.map(s => `<div class="card stat"><b>${s[1]}</b><span>${esc(s[0])}</span></div>`).join('')}</div>
       <div class="grid g2" style="margin-top:16px">
         <div class="card"><h3>Monthly bookings</h3><div class="bar">${moCounts.map((v, i) => `<i style="height:${v ? Math.max(18, Math.round((v / maxMo) * 105)) : 4}px" title="${moLabels[i]}: ${v}" data-l="${moLabels[i][0]}"></i>`).join('')}</div><br></div>
-        <div class="card"><h3>Upcoming events</h3>${tbl(['Event', 'Date'], evs.slice(0, 4).map(e => [esc(e.name), esc((e.dates[0] || {}).date || '—')]))}</div>
+        <div class="card"><h3>Upcoming events</h3>${tbl(['Event', 'Date'], upcomingEvents.slice(0, 4).map(e => [esc(e.name), esc((e.dates[0] || {}).date || '—')]))}</div>
         <div class="card"><h3>Task overview</h3>${['Todo', 'Progress', 'Review', 'Done'].map(s => `<p>${s}: <b>${tasks.filter(t => t.status === s).length}</b></p>`).join('')}</div>
         <div class="card"><h3>Recent activity</h3>${
           activities.length
@@ -149,14 +290,19 @@
 
     Customers() {
       const rows = services.customers.list()
-        .map(c => ({ c, pay: services.customers.paymentStatus(c.id) }))
-        .filter(({ c, pay }) => (!payFilter || pay === payFilter) && matches(`${c.name} ${c.phone} ${c.email} ${c.type} ${pay}`))
-        .map(({ c, pay }) => [
+        .map(c => ({ c, pay: services.customers.paymentStatus(c.id), fu: c.followUpStatus || 'None' }))
+        .filter(({ c, pay, fu }) =>
+          (!payFilter || pay === payFilter) &&
+          (!custFollowFilter || fu === custFollowFilter) &&
+          matches(`${c.name} ${c.phone} ${c.email} ${c.type} ${pay} ${fu} ${c.followUpDate || ''}`)
+        )
+        .map(({ c, pay, fu }) => [
           `<span class="av">${esc(ini(c.name))}</span>${esc(c.name)}`,
           esc(c.phone),
           esc(c.email),
           esc(c.type),
           esc(c.date),
+          `${pill(fu)}${c.followUpDate ? `<br><small style="color:var(--mut)">${esc(c.followUpDate)}</small>` : ''}`,
           pill(pay),
           `<button class="btn sm" onclick="viewCust('${c.id}')">View</button> <button class="btn sm" onclick="newQuoteForCust('${c.id}')">Quote</button> <button class="btn sm" onclick="editCust('${c.id}')">Edit</button> <button class="btn sm" onclick="delCust('${c.id}')">Delete</button>`
         ]);
@@ -169,21 +315,32 @@
           <option value="Advance" ${payFilter === 'Advance' ? 'selected' : ''}>Advance</option>
           <option value="Pending" ${payFilter === 'Pending' ? 'selected' : ''}>Pending</option>
         </select>
+        <select aria-label="Filter customers by follow-up status" onchange="setCustFollowFilter(this.value)">
+          <option value="" ${!custFollowFilter ? 'selected' : ''}>All follow-ups</option>
+          ${['None', 'Scheduled', 'Due Today', 'Overdue', 'Done'].map(s => `<option value="${s}" ${custFollowFilter === s ? 'selected' : ''}>${s}</option>`).join('')}
+        </select>
       </div>
-      <div class="card">${tbl(['Customer', 'Phone', 'Email', 'Event', 'Booking', 'Payment', ''], rows)}</div>`;
+      <div class="card">${tbl(['Customer', 'Phone', 'Email', 'Event', 'Booking', 'Follow-up', 'Payment', ''], rows)}</div>`;
     },
 
     Enquiries() {
       const rows = services.enquiries.list()
-        .filter(e => (!enqFilter || e.status === enqFilter) && matches(`${e.name} ${e.phone} ${e.eventType} ${e.location} ${e.source} ${e.status}`))
-        .map(e => [
+        .map(e => ({ e, fu: e.followUpStatus || 'Pending', pay: leadPayStatus(e) }))
+        .filter(({ e, fu, pay }) =>
+          (!enqFilter || e.status === enqFilter) &&
+          (!enqFollowFilter || fu === enqFollowFilter) &&
+          (!enqPayFilter || pay === enqPayFilter) &&
+          matches(`${e.name} ${e.phone} ${e.eventType} ${e.location} ${e.source} ${e.status} ${fu} ${pay}`)
+        )
+        .map(({ e, fu, pay }) => [
           `<b>${esc(e.name)}</b><br><small style="color:var(--mut)">${esc(e.phone)}</small>`,
-          esc(e.eventType),
+          `${esc(e.eventType)}<br><small style="color:var(--mut)">${esc(e.eventTime || '09:00 – 18:00')}</small>`,
           esc(e.eventDate),
           esc(e.location),
           e.budget ? INR(e.budget) : '—',
-          esc(e.source),
           pill(e.status),
+          `${pill(fu)}${e.followUpDate ? `<br><small style="color:var(--mut)">${esc(e.followUpDate)}</small>` : ''}`,
+          pill(pay),
           `<button class="btn sm" onclick="viewEnq('${e.id}')">View</button> ${
             e.status !== 'Converted' ? `<button class="btn sm gold" onclick="quoteFromEnq('${e.id}')">Quote</button> ` : ''
           }<button class="btn sm" onclick="editEnq('${e.id}')">Edit</button> <button class="btn sm" onclick="delEnq('${e.id}')">Delete</button>`
@@ -192,14 +349,24 @@
       return `<div class="tools">
         <button class="btn gold" onclick="addEnq()">Add enquiry</button>
         <select aria-label="Filter enquiries by status" onchange="setEnqFilter(this.value)">
-          <option value="" ${!enqFilter ? 'selected' : ''}>All statuses</option>
+          <option value="" ${!enqFilter ? 'selected' : ''}>All lead statuses</option>
           ${['New', 'Contacted', 'Quoted', 'Converted', 'Lost'].map(s => `<option value="${s}" ${enqFilter === s ? 'selected' : ''}>${s}</option>`).join('')}
         </select>
+        <select aria-label="Filter enquiries by follow-up status" onchange="setEnqFollowFilter(this.value)">
+          <option value="" ${!enqFollowFilter ? 'selected' : ''}>All follow-ups</option>
+          ${['Pending', 'Scheduled', 'Due Today', 'Overdue', 'Done', 'Alternate Date Requested'].map(s => `<option value="${s}" ${enqFollowFilter === s ? 'selected' : ''}>${s}</option>`).join('')}
+        </select>
+        <select aria-label="Filter enquiries by payment status" onchange="setEnqPayFilter(this.value)">
+          <option value="" ${!enqPayFilter ? 'selected' : ''}>All payment statuses</option>
+          ${['Pending', 'Quote Pending', 'Advance', 'Paid'].map(s => `<option value="${s}" ${enqPayFilter === s ? 'selected' : ''}>${s}</option>`).join('')}
+        </select>
       </div>
-      <div class="card">${tbl(['Lead', 'Event', 'Date', 'Location', 'Budget', 'Source', 'Status', ''], rows)}</div>`;
+      <div class="card">${tbl(['Lead', 'Event', 'Date', 'Location', 'Budget', 'Lead Status', 'Follow-up', 'Payment', ''], rows)}</div>`;
     },
 
     Quotations() {
+      const settings = services.settings.get();
+      const totalWaLogs = services.communication.list(200).filter(l => l.channel === 'WhatsApp').length;
       const rows = services.quotations.list()
         .filter(q => {
           const c = services.customers.get(q.customerId);
@@ -211,14 +378,16 @@
           const c = services.customers.get(q.customerId);
           const enq = services.enquiries.get(q.enquiryId);
           const who = c ? c.name : (enq ? enq.name : '—');
+          const waCount = Array.isArray(q.whatsappShares) ? q.whatsappShares.length : 0;
           return [
-            `<b>${esc(q.quoteNumber)}</b><br><small style="color:var(--mut)">Rev ${q.revision}</small>`,
+            `<b>${esc(q.quoteNumber)}</b><br><small style="color:var(--mut)">Rev ${q.revision}${waCount ? ` · <span class="pill ok">WA ×${waCount}</span>` : ''}</small>`,
             esc(who),
             `${esc(q.packageName)} <small style="color:var(--mut)">v${q.packageVersion}</small>`,
-            esc(q.eventDate),
+            `${esc(q.eventDate)}<br><small style="color:var(--mut)">${esc(q.eventTime || '09:00 – 18:00')}</small>`,
             INR(q.total),
             pill(q.status),
             `<button class="btn sm" onclick="viewQuote('${q.id}')">View</button> ` +
+            `<button class="btn sm wa" onclick="shareQuoteWhatsApp('${q.id}')">WhatsApp</button> ` +
             (q.status !== 'Converted' ? `<button class="btn sm" onclick="reviseQuote('${q.id}')">Revise</button> <button class="btn sm gold" onclick="bookFromQuote('${q.id}')">Book</button> ` : '') +
             `<button class="btn sm" onclick="exportQuotePdf('${q.id}')">PDF</button>`
           ];
@@ -230,6 +399,8 @@
           <option value="" ${!qtFilter ? 'selected' : ''}>All statuses</option>
           ${['Draft', 'Sent', 'Accepted', 'Rejected', 'Converted'].map(s => `<option value="${s}" ${qtFilter === s ? 'selected' : ''}>${s}</option>`).join('')}
         </select>
+        <button class="btn wa" onclick="openWhatsAppActivityLog()">WhatsApp Activity Log (${totalWaLogs})</button>
+        ${settings.whatsappCounterEnabled ? `<span class="pill info">Manual Share Count: ${Number(settings.whatsappShareCount) || 0}</span>` : ''}
       </div>
       <div class="card">${tbl(['Quote #', 'Client', 'Package', 'Event Date', 'Total', 'Status', ''], rows)}</div>`;
     },
@@ -252,34 +423,60 @@
     },
 
     'Events & Bookings'() {
-      const evs = services.events.list().filter(e =>
-        matches(`${e.name} ${services.events.customerName(e)} ${e.location} ${e.pkg}`)
-      );
-      return `<div class="tools"><button class="btn gold" onclick="addEv()">Add event</button></div>
-      <div class="grid g2">${evs.length ? evs.map(e => {
+      const evs = services.events.list()
+        .map(e => {
+          const bk = services.bookings.byEvent(e.id);
+          const pay = services.events.paymentStatus(e.id);
+          const fu = (bk && bk.followUpStatus) || 'None';
+          const bkStatus = bk ? bk.status : 'Confirmed';
+          return { e, bk, pay, fu, bkStatus };
+        })
+        .filter(({ e, pay, fu, bkStatus }) =>
+          (!bkStatusFilter || bkStatus === bkStatusFilter) &&
+          (!bkPayFilter || pay === bkPayFilter) &&
+          (!bkFollowFilter || fu === bkFollowFilter) &&
+          matches(`${e.name} ${services.events.customerName(e)} ${e.location} ${e.pkg} ${bkStatus} ${pay} ${fu}`)
+        );
+      return `<div class="tools">
+        <button class="btn gold" onclick="addEv()">Add event</button>
+        <select aria-label="Filter by booking status" onchange="setBkStatusFilter(this.value)">
+          <option value="" ${!bkStatusFilter ? 'selected' : ''}>All bookings</option>
+          ${['Confirmed', 'Tentative', 'Completed', 'Cancelled'].map(s => `<option value="${s}" ${bkStatusFilter === s ? 'selected' : ''}>${s}</option>`).join('')}
+        </select>
+        <select aria-label="Filter bookings by payment status" onchange="setBkPayFilter(this.value)">
+          <option value="" ${!bkPayFilter ? 'selected' : ''}>All payments</option>
+          ${['Paid', 'Advance', 'Pending'].map(s => `<option value="${s}" ${bkPayFilter === s ? 'selected' : ''}>${s}</option>`).join('')}
+        </select>
+        <select aria-label="Filter bookings by follow-up status" onchange="setBkFollowFilter(this.value)">
+          <option value="" ${!bkFollowFilter ? 'selected' : ''}>All follow-ups</option>
+          ${['None', 'Scheduled', 'Due Today', 'Overdue', 'Done'].map(s => `<option value="${s}" ${bkFollowFilter === s ? 'selected' : ''}>${s}</option>`).join('')}
+        </select>
+      </div>
+      <div class="grid g2">${evs.length ? evs.map(({ e, bk, pay, fu }) => {
         const cname = services.events.customerName(e);
-        const bk = services.bookings.byEvent(e.id);
         const qt = e.quotationId ? services.quotations.get(e.quotationId) : null;
         const paid = services.events.totalPaid(e.id);
         const bal = services.events.balance(e.id);
+        const hasClash = e.dates.some(d => services.calendar.checkClash(d.date, e.id).hasClash);
         return `<div class="card">
-          <h3>${esc(e.name)} ${bk ? pill(bk.status) : ''}</h3>
+          <h3><span>${esc(e.name)}</span><span class="badge-row">${bk ? pill(bk.status) : ''}${pill(pay)}${fu !== 'None' ? pill('Follow-up: ' + fu) : ''}${hasClash ? pill('Clash') : ''}</span></h3>
           <p>${bk ? `<b>${esc(bk.bookingCode)}</b> · ` : ''}${esc(cname)} · ${esc(e.location)}<br>
           Package: ${esc(e.pkg)} <small style="color:var(--mut)">v${e.packageVersion || 1}</small>${qt ? ` · Quote: ${esc(qt.quoteNumber)}` : ''}</p>
-          ${e.dates.map(d => `<p><span class="pill warn">${esc(d.type)}</span> ${esc(d.date)} <button class="btn sm" onclick="jumpCrew('${e.id}','${d.date}')">Crew</button> <button class="btn sm" onclick="jumpChecklist('${e.id}')">Checklist</button></p>`).join('')}
+          ${bk && bk.followUpDate ? `<p style="font-size:12px;color:var(--mut)">Follow-up date: <b>${esc(bk.followUpDate)}</b>${bk.followUpNote ? ` · ${esc(bk.followUpNote)}` : ''}</p>` : ''}
+          ${e.dates.map(d => `<p><span class="pill warn">${esc(d.type)}</span> ${esc(d.date)} <small style="color:var(--mut)">(${esc(d.time || '09:00 – 21:00')})</small> <button class="btn sm" onclick="jumpCrew('${e.id}','${d.date}')">Crew</button> <button class="btn sm" onclick="jumpChecklist('${e.id}')">Checklist</button></p>`).join('')}
           ${(() => {
             const pa = services.partners.assignmentsByEvent(e.id).filter(a => a.status !== 'Cancelled');
             return pa.length ? `<p style="font-size:12px;color:var(--mut)">External team: ${pa.length} assigned (${pa.map(a => `${esc((services.partners.get(a.partnerId) || {}).name || '?')} [${esc(a.status)}]`).join(', ')})</p>` : '';
           })()}
-          <p>Total ${INR(e.total)} · Advance ${INR(paid)} · <b>Balance ${INR(bal)}</b></p>
-          <p>
+          <div class="panel-sub">Total ${INR(e.total)} · Paid ${INR(paid)} · <b>Balance ${INR(bal)}</b></div>
+          <p style="margin-top:12px">
             <button class="btn sm" onclick="editEv('${e.id}')">Edit</button>
             <button class="btn sm" onclick="addEvDate('${e.id}')">Add date</button>
             <button class="btn sm" onclick="payModal('${e.id}')">Payment</button>
             <button class="btn sm" onclick="delEv('${e.id}')">Delete</button>
           </p>
         </div>`;
-      }).join('') : '<div class="card">No matching events.</div>'}</div>`;
+      }).join('') : '<div class="card">No matching events or bookings.</div>'}</div>`;
     },
 
     Calendar() {
@@ -612,6 +809,13 @@
           ${fld('Studio name', 's1', s.studioName)}
           ${fld('Phone', 's2', s.phone)}
           ${fld('Address', 's3', s.address)}
+          <div class="panel-sub">
+            <label style="display:flex;align-items:center;gap:8px;margin:0;font-weight:600;font-size:12.5px;cursor:pointer">
+              <input type="checkbox" id="s4" style="width:auto" ${s.whatsappCounterEnabled ? 'checked' : ''}>
+              Enable optional manual WhatsApp share counter (off by default · no credit lock)
+            </label>
+            ${s.whatsappCounterEnabled ? `<div style="margin-top:8px;display:flex;align-items:center;gap:8px;font-size:12px"><span>Current manual count: <b>${Number(s.whatsappShareCount) || 0}</b></span> <button type="button" class="btn sm" onclick="resetWaCounter()">Reset to 0</button></div>` : ''}
+          </div>
           <div id="serr" class="form-err" role="alert" hidden></div><br>
           <button class="btn gold" onclick="saveSettings()">Save changes</button>
         </div>
@@ -678,43 +882,88 @@
   // ---------- Rendering & Navigation ----------
   function renderView() {
     const name = nav[cur] || nav[0];
-    $('#title').textContent = name;
-    $('#view').innerHTML = (P[name] || P.Dashboard)();
+    if ($('#title')) $('#title').textContent = name;
+    try {
+      const renderer = P[name] || P.Dashboard;
+      $('#view').innerHTML = renderer();
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err || 'Unexpected view error');
+      showErrorBanner(`View error (${name}): ${msg}`);
+      if ($('#view')) {
+        $('#view').innerHTML = `<div class="card"><h3>Unable to load ${esc(name)}</h3><p style="color:var(--mut)">${esc(msg)}</p><button type="button" class="btn gold" onclick="nv(0)">Return to Dashboard</button></div>`;
+      }
+    }
+    updateRemindersBadge();
   }
 
   function renderNav() {
+    const linkHtml = label => {
+      const i = router.indexOf(label);
+      if (i < 0) return '';
+      return `<a href="#${router.slugs[i]}" class="${i === cur ? 'on' : ''}" ${i === cur ? 'aria-current="page"' : ''} onclick="event.preventDefault();nv(${i})">${esc(label)}</a>`;
+    };
+    const adminBox = $('#navAdmin'), opsBox = $('#navOps'), portalBox = $('#navPortal');
+    if (adminBox && opsBox && portalBox && Array.isArray(router.groups)) {
+      const byId = Object.fromEntries(router.groups.map(g => [g.id, g.items]));
+      adminBox.innerHTML = (byId.admin || []).map(linkHtml).join('');
+      opsBox.innerHTML = (byId.ops || []).map(linkHtml).join('');
+      portalBox.innerHTML = (byId.portal || []).map(linkHtml).join('');
+      return;
+    }
     $('#nav').innerHTML = nav.map((label, i) =>
       `<a href="#${router.slugs[i]}" class="${i === cur ? 'on' : ''}" ${i === cur ? 'aria-current="page"' : ''} onclick="event.preventDefault();nv(${i})">${esc(label)}</a>`
     ).join('');
   }
 
   function go() {
-    if (nav[cur] === 'Customer Portal') {
-      openPortal();
-      cur = 0;
-      router.resetIndex(0);
+    try {
+      if (nav[cur] === 'Customer Portal') {
+        openPortal();
+        cur = 0;
+        router.resetIndex(0);
+      }
+      renderView();
+      renderNav();
+    } catch (err) {
+      failAction(err && err.message ? err.message : 'Navigation failed');
+      try { renderNav(); } catch { /* ignore */ }
     }
-    renderView();
-    renderNav();
   }
 
   function nv(i) {
-    filt = ''; payFilter = ''; enqFilter = ''; qtFilter = ''; partnerFilter = ''; expFilter = '';
-    if ($('#q')) $('#q').value = '';
-    $('#side').classList.remove('open');
-    router.go(i);
+    try {
+      const p = $('#portal');
+      if (p && !p.hidden) {
+        p.hidden = true;
+        p.innerHTML = '';
+      }
+      filt = ''; payFilter = ''; custFollowFilter = ''; enqFilter = ''; enqFollowFilter = ''; enqPayFilter = ''; qtFilter = ''; bkStatusFilter = ''; bkPayFilter = ''; bkFollowFilter = ''; partnerFilter = ''; expFilter = '';
+      if ($('#q')) $('#q').value = '';
+      if ($('#side')) $('#side').classList.remove('open');
+      router.go(i);
+    } catch (err) {
+      failAction(err && err.message ? err.message : 'Could not switch view');
+      try { renderNav(); } catch { /* ignore */ }
+    }
   }
 
   $('#q').oninput = e => { filt = e.target.value.toLowerCase(); renderView(); };
   $('#burger').onclick = () => $('#side').classList.toggle('open');
   $('#portalBtn').onclick = openPortal;
+  if ($('#remBtn')) $('#remBtn').onclick = () => openRemindersDrawer();
   if ($('#modeBtn')) $('#modeBtn').onclick = () => openAuthModeModal();
 
   // ---------- CRM Handlers ----------
   window.nv = nv;
   window.setPayFilter = v => { payFilter = v; renderView(); };
+  window.setCustFollowFilter = v => { custFollowFilter = v; renderView(); };
   window.setEnqFilter = v => { enqFilter = v; renderView(); };
+  window.setEnqFollowFilter = v => { enqFollowFilter = v; renderView(); };
+  window.setEnqPayFilter = v => { enqPayFilter = v; renderView(); };
   window.setQtFilter = v => { qtFilter = v; renderView(); };
+  window.setBkStatusFilter = v => { bkStatusFilter = v; renderView(); };
+  window.setBkPayFilter = v => { bkPayFilter = v; renderView(); };
+  window.setBkFollowFilter = v => { bkFollowFilter = v; renderView(); };
   window.setPartnerFilter = v => { partnerFilter = v; renderView(); };
   window.setExpFilter = v => { expFilter = v; renderView(); };
   window.setPhotoEvent = v => { photoEv = v; renderView(); };
@@ -736,7 +985,9 @@
     const tl = services.customers.timeline(id);
     const pay = services.customers.paymentStatus(id);
     modal.open(c.name, `
-      <p>Phone: ${esc(c.phone)}<br>Email: ${esc(c.email || '—')}<br>Event type: ${esc(c.type)} · ${esc(c.date)}<br>Payment: ${pill(pay)}</p>
+      <p>Phone: ${esc(c.phone)}<br>Email: ${esc(c.email || '—')}<br>Event type: ${esc(c.type)} · ${esc(c.date)}<br>
+      Payment: ${pill(pay)} · Follow-up: ${pill(c.followUpStatus || 'None')}${c.followUpDate ? ` (${esc(c.followUpDate)})` : ''}</p>
+      ${c.followUpNote ? `<p style="font-size:12px;color:var(--mut)">Follow-up note: ${esc(c.followUpNote)}</p>` : ''}
       <p style="font-size:12px;color:var(--mut)"><b>CRM History:</b><br>
       Enquiries: ${tl.enquiries.length} · Quotes: ${tl.quotations.length} · Bookings: ${tl.bookings.length} · Events: ${tl.events.length} · Payments: ${tl.payments.length}</p>
       ${tl.quotations.length ? `<p style="font-size:12px"><b>Quotes:</b> ${tl.quotations.map(q => `${esc(q.quoteNumber)} (${INR(q.total)}, ${esc(q.status)})`).join(', ')}</p>` : ''}
@@ -748,12 +999,17 @@
 
   window.addCust = () => {
     modal.open('Add customer',
-      fld('Name', 'a1') + fld('Phone', 'a2', '98430 ') + fld('Email', 'a3', '', 'email') + fld('Event type', 'a4', 'Wedding') + fld('Booking date', 'a5', todayISO(), 'date'),
+      fld('Name', 'a1') + fld('Phone', 'a2', '98430 ') + fld('Email', 'a3', '', 'email') + fld('Event type', 'a4', 'Wedding') + fld('Booking date', 'a5', todayISO(), 'date') +
+      `<label for="a6">Follow-up status</label><select id="a6">${['None', 'Scheduled', 'Due Today', 'Overdue', 'Done'].map(s => `<option>${s}</option>`).join('')}</select>` +
+      fld('Follow-up date', 'a7', '', 'date') + fld('Follow-up note', 'a8', ''),
       'Add customer',
       ({ close, showError }) => {
         const res = validate.run([validate.required(val('a1'), 'Name'), validate.phone(val('a2')), validate.email(val('a3')), validate.date(val('a5'), 'Booking date')]);
         if (!res.ok) { showError(res.errors); return false; }
-        const payload = { name: val('a1'), phone: val('a2'), email: val('a3'), type: val('a4') || 'Wedding', date: val('a5') };
+        const payload = {
+          name: val('a1'), phone: val('a2'), email: val('a3'), type: val('a4') || 'Wedding', date: val('a5'),
+          followUpStatus: val('a6') || 'None', followUpDate: val('a7'), followUpNote: val('a8')
+        };
         if (runtime.isApiMode()) {
           return submitModalApi(close, showError, () => api.request('/api/clients', { method: 'POST', body: { name: payload.name, phone: payload.phone, email: payload.email, eventType: payload.type, bookingDate: payload.date } }), 'Customer saved to server');
         }
@@ -766,12 +1022,17 @@
     const c = services.customers.get(id);
     if (!c) return;
     modal.open('Edit customer',
-      fld('Name', 'a1', c.name) + fld('Phone', 'a2', c.phone) + fld('Email', 'a3', c.email, 'email') + fld('Event type', 'a4', c.type),
+      fld('Name', 'a1', c.name) + fld('Phone', 'a2', c.phone) + fld('Email', 'a3', c.email, 'email') + fld('Event type', 'a4', c.type) +
+      `<label for="a6">Follow-up status</label><select id="a6">${['None', 'Scheduled', 'Due Today', 'Overdue', 'Done'].map(s => `<option ${(c.followUpStatus || 'None') === s ? 'selected' : ''}>${s}</option>`).join('')}</select>` +
+      fld('Follow-up date', 'a7', c.followUpDate || '', 'date') + fld('Follow-up note', 'a8', c.followUpNote || ''),
       'Save changes',
       ({ close, showError }) => {
         const res = validate.run([validate.required(val('a1'), 'Name'), validate.phone(val('a2')), validate.email(val('a3'))]);
         if (!res.ok) { showError(res.errors); return false; }
-        const patch = { name: val('a1'), phone: val('a2'), email: val('a3'), type: val('a4') };
+        const patch = {
+          name: val('a1'), phone: val('a2'), email: val('a3'), type: val('a4'),
+          followUpStatus: val('a6') || 'None', followUpDate: val('a7'), followUpNote: val('a8')
+        };
         if (runtime.isApiMode()) {
           return submitModalApi(close, showError, () => api.request(`/api/clients/${encodeURIComponent(id)}`, { method: 'PATCH', body: { name: patch.name, phone: patch.phone, email: patch.email, eventType: patch.type } }), 'Customer updated on server');
         }
@@ -809,26 +1070,37 @@
   };
 
   window.addEnq = (prefillCust = null) => {
+    let clashGuard = { hasUnconfirmedClash: () => false };
     modal.open('Add enquiry',
       fld('Lead / Client name', 'en1', prefillCust ? prefillCust.name : '') +
       fld('Phone', 'en2', prefillCust ? prefillCust.phone : '98430 ') +
       fld('Email', 'en3', prefillCust ? prefillCust.email : '', 'email') +
       `<label for="en4">Event type</label><select id="en4">${['Wedding', 'Engagement', 'Reception', 'Pre-wedding', 'Corporate'].map(t => `<option>${t}</option>`).join('')}</select>` +
       fld('Event date', 'en5', todayISO(), 'date') +
+      `<div id="enClash"></div>` +
+      fld('Event timing', 'enTime', '09:00 – 18:00') +
       fld('Location', 'en6', 'Salem') +
       fld('Budget (INR)', 'en7', '150000', 'number') +
       `<label for="en8">Source</label><select id="en8"><option>Walk-in</option><option>Instagram</option><option>Referral</option><option>Website</option><option>Phone</option></select>` +
-      fld('Notes', 'en9', ''),
+      `<label for="enFu">Follow-up status</label><select id="enFu">${['Pending', 'Scheduled', 'Due Today', 'Overdue', 'Done', 'Alternate Date Requested'].map(s => `<option>${s}</option>`).join('')}</select>` +
+      fld('Follow-up date', 'enFuDate', todayISO(), 'date') +
+      fld('Notes / Follow-up note', 'en9', ''),
       'Create enquiry',
       ({ close, showError }) => {
         const res = validate.run([validate.required(val('en1'), 'Name'), validate.phone(val('en2')), validate.email(val('en3')), validate.date(val('en5'), 'Event date'), validate.nonNegative(val('en7'), 'Budget')]);
         if (!res.ok) { showError(res.errors); return false; }
+        if (clashGuard.hasUnconfirmedClash()) {
+          showError('Calendar clash on this event date. Choose an alternate date or check "Override & Confirm this date".');
+          return false;
+        }
         const body = {
           clientId: prefillCust ? prefillCust.id : undefined,
           customerId: prefillCust ? prefillCust.id : '',
           name: val('en1'), phone: val('en2'), email: val('en3'),
-          eventType: val('en4'), eventDate: val('en5'), location: val('en6'),
-          budget: Number(val('en7')), source: val('en8'), notes: val('en9')
+          eventType: val('en4'), eventDate: val('en5'), eventTime: val('enTime') || '09:00 – 18:00', location: val('en6'),
+          budget: Number(val('en7')), source: val('en8'),
+          followUpStatus: val('enFu') || 'Pending', followUpDate: val('enFuDate'),
+          notes: val('en9')
         };
         if (runtime.isApiMode()) {
           return submitModalApi(close, showError, () => api.request('/api/enquiries', { method: 'POST', body }), 'Enquiry saved to server');
@@ -836,37 +1108,65 @@
         services.enquiries.create(body);
         toast('Enquiry added'); renderView();
       });
+    clashGuard = mountClashChecker({ dateInputId: 'en5', boxId: 'enClash', altFlagInputId: 'enFu', noteInputId: 'en9' });
   };
 
   window.viewEnq = id => {
     const e = services.enquiries.get(id);
     if (!e) return;
+    const pay = leadPayStatus(e);
     modal.open(e.name, `
-      <p>Phone: ${esc(e.phone)}<br>Email: ${esc(e.email || '—')}<br>Event: ${esc(e.eventType)} on ${esc(e.eventDate)}<br>Location: ${esc(e.location)}<br>Budget: ${e.budget ? INR(e.budget) : '—'}<br>Source: ${esc(e.source)}<br>Status: ${pill(e.status)}</p>
+      <p>Phone: ${esc(e.phone)}<br>Email: ${esc(e.email || '—')}<br>
+      Event: ${esc(e.eventType)} on <b>${esc(e.eventDate)}</b> (${esc(e.eventTime || '09:00 – 18:00')})<br>
+      Location: ${esc(e.location)}<br>Budget: ${e.budget ? INR(e.budget) : '—'} · Source: ${esc(e.source)}<br>
+      Status: ${pill(e.status)} · Follow-up: ${pill(e.followUpStatus || 'Pending')}${e.followUpDate ? ` (${esc(e.followUpDate)})` : ''} · Payment: ${pill(pay)}</p>
       <p><small>${esc(e.notes || 'No notes.')}</small></p>
-      ${e.status !== 'Converted' ? `<p><button class="btn sm gold" onclick="MVM.modal.close();quoteFromEnq('${e.id}')">Create Quotation</button></p>` : ''}
+      ${e.status !== 'Converted' ? `<p><button class="btn sm gold" onclick="MVM.modal.close();quoteFromEnq('${e.id}')">Create Quotation</button> <button class="btn sm" onclick="MVM.modal.close();editEnq('${e.id}')">Edit / Follow-up</button></p>` : ''}
     `);
   };
 
   window.editEnq = id => {
     const e = services.enquiries.get(id);
     if (!e) return;
+    let clashGuard = { hasUnconfirmedClash: () => false };
     modal.open('Edit enquiry',
       fld('Name', 'en1', e.name) + fld('Phone', 'en2', e.phone) +
-      `<label for="en3">Status</label><select id="en3">${['New', 'Contacted', 'Quoted', 'Converted', 'Lost'].map(s => `<option ${e.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>` +
+      `<label for="en3">Lead status</label><select id="en3">${['New', 'Contacted', 'Quoted', 'Converted', 'Lost'].map(s => `<option ${e.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>` +
+      fld('Event date', 'enDate', e.eventDate, 'date') +
+      `<div id="enEditClash"></div>` +
+      fld('Event timing', 'enTime', e.eventTime || '09:00 – 18:00') +
+      `<label for="enFu">Follow-up status</label><select id="enFu">${['Pending', 'Scheduled', 'Due Today', 'Overdue', 'Done', 'Alternate Date Requested'].map(s => `<option ${(e.followUpStatus || 'Pending') === s ? 'selected' : ''}>${s}</option>`).join('')}</select>` +
+      fld('Follow-up date', 'enFuDate', e.followUpDate || '', 'date') +
       fld('Budget', 'en4', e.budget, 'number') + fld('Notes', 'en5', e.notes),
       'Save changes',
-      ({ showError }) => {
-        const res = validate.run([validate.required(val('en1'), 'Name'), validate.phone(val('en2'))]);
+      ({ close, showError }) => {
+        const res = validate.run([validate.required(val('en1'), 'Name'), validate.phone(val('en2')), validate.date(val('enDate'), 'Event date')]);
         if (!res.ok) { showError(res.errors); return false; }
-        services.enquiries.update(id, { name: val('en1'), phone: val('en2'), status: val('en3'), budget: Number(val('en4')) || 0, notes: val('en5') });
+        if (clashGuard.hasUnconfirmedClash()) {
+          showError('Calendar clash on this event date. Choose an alternate date or check "Override & Confirm this date".');
+          return false;
+        }
+        const patch = {
+          name: val('en1'), phone: val('en2'), status: val('en3'),
+          eventDate: val('enDate'), eventTime: val('enTime') || '09:00 – 18:00',
+          followUpStatus: val('enFu') || 'Pending', followUpDate: val('enFuDate'),
+          budget: Number(val('en4')) || 0, notes: val('en5')
+        };
+        if (runtime.isApiMode()) {
+          return submitModalApi(close, showError, () => api.request(`/api/enquiries/${encodeURIComponent(id)}`, { method: 'PATCH', body: { name: patch.name, phone: patch.phone, status: patch.status, eventDate: patch.eventDate, budget: patch.budget, notes: patch.notes } }), 'Enquiry updated on server');
+        }
+        services.enquiries.update(id, patch);
         toast('Enquiry updated'); renderView();
       });
+    clashGuard = mountClashChecker({ dateInputId: 'enDate', boxId: 'enEditClash', altFlagInputId: 'enFu', noteInputId: 'en5' });
   };
 
   window.delEnq = id => {
     const e = services.enquiries.get(id);
     if (!e) return;
+    if (runtime.isApiMode()) {
+      return failAction('Enquiry delete API is not available yet; use Edit to mark status Lost.');
+    }
     modal.confirm('Delete enquiry', `Delete enquiry from "${e.name}"?`, 'Delete', () => {
       services.enquiries.remove(id); toast('Enquiry deleted'); renderView();
     });
@@ -919,15 +1219,37 @@
   };
 
   window.togglePkg = id => {
+    if (runtime.isApiMode()) {
+      return failAction('Package activate/deactivate API is not available yet.');
+    }
     const p = services.packages.toggleActive(id);
     if (!p) return;
     toast(`${p.name} marked ${p.active ? 'Active' : 'Inactive'}`); renderView();
   };
 
   // Quotations (with Revision History & Conversion to Booking)
-  window.quoteFromEnq = enqId => {
+  window.quoteFromEnq = async enqId => {
     const enq = services.enquiries.get(enqId);
     if (!enq) return;
+    if (runtime.isApiMode()) {
+      try {
+        clearErrorBanner();
+        let custId = enq.customerId;
+        if (!custId) {
+          const cRes = await api.request('/api/clients', {
+            method: 'POST',
+            body: { name: enq.name, phone: enq.phone, email: enq.email, eventType: enq.eventType, bookingDate: enq.eventDate, notes: enq.notes }
+          });
+          custId = cRes.data.id;
+          await api.request(`/api/enquiries/${encodeURIComponent(enqId)}`, { method: 'PATCH', body: { clientId: custId } });
+          await runtime.syncFromServer();
+        }
+        window.addQuote({ customerId: custId, enquiryId: enq.id, eventType: enq.eventType, eventDate: enq.eventDate, location: enq.location, eventName: `${enq.name} ${enq.eventType}` });
+      } catch (err) {
+        failAction(err.message);
+      }
+      return;
+    }
     const c = services.enquiries.ensureCustomer(enqId);
     window.addQuote({ customerId: c ? c.id : '', enquiryId: enq.id, eventType: enq.eventType, eventDate: enq.eventDate, location: enq.location, eventName: `${enq.name} ${enq.eventType}` });
   };
@@ -943,20 +1265,28 @@
     const pkgs = services.packages.active();
     if (!custs.length) return toast('Add a customer first');
     if (!pkgs.length) return toast('Add an active package first');
+    let clashGuard = { hasUnconfirmedClash: () => false };
     modal.open('Create quotation',
       `<label for="q1">Customer</label><select id="q1">${custs.map(c => `<option value="${c.id}" ${prefill.customerId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` +
       `<label for="q2">Package</label><select id="q2">${pkgs.map(p => `<option value="${p.id}">${esc(p.name)} v${p.version} (${INR(p.basePrice)})</option>`).join('')}</select>` +
       fld('Event name', 'q3', prefill.eventName || '') +
       fld('Event date', 'q4', prefill.eventDate || todayISO(), 'date') +
+      `<div id="qtClash"></div>` +
+      fld('Event timing', 'qTime', prefill.eventTime || '09:00 – 18:00') +
       fld('Location', 'q5', prefill.location || 'Salem') +
       fld('Add-on item (optional)', 'q6', '') +
       fld('Add-on price (INR)', 'q7', '0', 'number') +
       fld('Discount (INR)', 'q8', '0', 'number') +
-      fld('GST / Tax %', 'q9', '0', 'number'),
+      fld('GST / Tax %', 'q9', '0', 'number') +
+      fld('Notes', 'q10', ''),
       'Create quotation',
       ({ close, showError }) => {
         const res = validate.run([validate.date(val('q4'), 'Event date'), validate.nonNegative(val('q7'), 'Add-on price'), validate.nonNegative(val('q8'), 'Discount'), validate.nonNegative(val('q9'), 'Tax %')]);
         if (!res.ok) { showError(res.errors); return false; }
+        if (clashGuard.hasUnconfirmedClash()) {
+          showError('Calendar clash on this event date. Choose an alternate date or check "Override & Confirm this date".');
+          return false;
+        }
         const pkg = services.packages.get(val('q2'));
         const items = [{ label: `${pkg.name} Package (v${pkg.version})`, qty: 1, unitPrice: pkg.basePrice }];
         if (val('q6').trim() && Number(val('q7')) > 0) items.push({ label: val('q6').trim(), qty: 1, unitPrice: Number(val('q7')) });
@@ -964,8 +1294,8 @@
         const body = {
           clientId: val('q1'), customerId: val('q1'), enquiryId: prefill.enquiryId || undefined,
           packageId: pkg.id, eventName: val('q3') || `${cust ? cust.name : 'Client'} ${prefill.eventType || pkg.category}`,
-          eventType: prefill.eventType || pkg.category, eventDate: val('q4'), location: val('q5') || 'Salem',
-          items, discount: Number(val('q8')) || 0, taxPct: Number(val('q9')) || 0, status: 'Draft'
+          eventType: prefill.eventType || pkg.category, eventDate: val('q4'), eventTime: val('qTime') || '09:00 – 18:00', location: val('q5') || 'Salem',
+          items, discount: Number(val('q8')) || 0, taxPct: Number(val('q9')) || 0, notes: val('q10'), status: 'Draft'
         };
         if (runtime.isApiMode()) {
           return submitModalApi(close, showError, () => api.request('/api/quotations', { method: 'POST', body }), 'Quotation saved to server', () => nv(router.indexOf('Quotations')));
@@ -973,6 +1303,7 @@
         services.quotations.create(body);
         toast('Quotation created'); nv(router.indexOf('Quotations'));
       });
+    clashGuard = mountClashChecker({ dateInputId: 'q4', boxId: 'qtClash', noteInputId: 'q10' });
   };
 
   window.viewQuote = id => {
@@ -983,22 +1314,98 @@
     const histHtml = q.history.slice().reverse().map(h =>
       `<p style="font-size:12px"><b>Rev ${h.revision}</b> (${esc(h.status)}) – ${INR(h.total)}<span class="act-time">${esc(fmtTime(h.at))}</span><br><small style="color:var(--mut)">${esc(h.note || '')}</small></p>`
     ).join('') || '<p style="font-size:12px;color:var(--mut)">No prior revisions.</p>';
+    const waLogs = Array.isArray(q.whatsappShares) ? q.whatsappShares : [];
+    const waHtml = waLogs.length
+      ? waLogs.map(w => `<div class="wa-log-item"><b>${esc(w.method)}</b> → ${esc(w.phone || 'Client')} <span class="act-time">${esc(fmtTime(w.sentAt))}</span><br><small style="color:var(--mut)">${esc(w.messagePreview || '')}</small></div>`).join('')
+      : '<p style="font-size:12px;color:var(--mut)">Not shared on WhatsApp yet.</p>';
     modal.open(`${q.quoteNumber} (Rev ${q.revision})`, `
       <p>Client: <b>${esc(c ? c.name : '—')}</b> · Status: ${pill(q.status)}<br>
-      Package: ${esc(q.packageName)} v${q.packageVersion} · Event: ${esc(q.eventDate)} (${esc(q.location)})</p>
+      Package: ${esc(q.packageName)} v${q.packageVersion} · Event: ${esc(q.eventDate)} (${esc(q.eventTime || '09:00 – 18:00')}) · ${esc(q.location)}</p>
       <ul style="padding-left:18px;font-size:13px">${itemsHtml}</ul>
       <p>Subtotal ${INR(q.subtotal)} · Discount ${INR(q.discount)} · Tax ${INR(q.tax)}<br><b>Total ${INR(q.total)}</b></p>
-      ${q.status !== 'Converted' ? `<p>
-        <button class="btn sm" onclick="qtStatus('${q.id}','Sent')">Mark Sent</button>
-        <button class="btn sm" onclick="qtStatus('${q.id}','Accepted')">Accept</button>
-        <button class="btn sm" onclick="qtStatus('${q.id}','Rejected')">Reject</button>
-        <button class="btn sm gold" onclick="MVM.modal.close();bookFromQuote('${q.id}')">Convert to Booking</button>
-      </p>` : ''}
+      <p class="badge-row">
+        <button class="btn sm wa" onclick="MVM.modal.close();shareQuoteWhatsApp('${q.id}')">Share on WhatsApp</button>
+        ${q.status !== 'Converted' ? `
+          <button class="btn sm" onclick="qtStatus('${q.id}','Sent')">Mark Sent</button>
+          <button class="btn sm" onclick="qtStatus('${q.id}','Accepted')">Accept</button>
+          <button class="btn sm" onclick="qtStatus('${q.id}','Rejected')">Reject</button>
+          <button class="btn sm gold" onclick="MVM.modal.close();bookFromQuote('${q.id}')">Convert to Booking</button>
+        ` : ''}
+      </p>
+      <hr style="border:0;border-top:1px solid var(--line)"><h4 style="margin:6px 0">WhatsApp Share Activity (${waLogs.length})</h4>${waHtml}
       <hr style="border:0;border-top:1px solid var(--line)"><h4 style="margin:6px 0">Quotation History</h4>${histHtml}
     `);
   };
 
+  window.shareQuoteWhatsApp = id => {
+    const q = services.quotations.get(id);
+    if (!q) return;
+    const c = services.customers.get(q.customerId);
+    const enq = q.enquiryId ? services.enquiries.get(q.enquiryId) : null;
+    const phone = (c && c.phone) || (enq && enq.phone) || '';
+    const msg = services.quotations.buildWhatsAppMessage(id);
+    const settings = services.settings.get();
+    const waLogs = Array.isArray(q.whatsappShares) ? q.whatsappShares : [];
+
+    modal.open(`Share ${q.quoteNumber} on WhatsApp`, `
+      <p style="font-size:12px;color:var(--mut)">Direct WhatsApp share — no paid credit lock.${settings.whatsappCounterEnabled ? ` Manual counter: <b>${Number(settings.whatsappShareCount) || 0}</b>.` : ''}</p>
+      ${fld('Recipient WhatsApp number', 'waPhone', phone)}
+      <label for="waMsg">Message preview</label>
+      <textarea id="waMsg" rows="8">${esc(msg)}</textarea>
+      ${q.status === 'Draft' ? `<label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-weight:500"><input type="checkbox" id="waMarkSent" style="width:auto" checked> Also mark Draft quotation as Sent</label>` : ''}
+      <div class="badge-row" style="margin-top:12px">
+        <button type="button" class="btn wa" id="waOpenBtn">Open WhatsApp &amp; Log</button>
+        <button type="button" class="btn" id="waCopyBtn">Copy Message &amp; Log</button>
+      </div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:14px 0 8px">
+      <h4 style="margin:0 0 6px;font-size:13px">WhatsApp Share Log (${waLogs.length})</h4>
+      ${waLogs.length ? waLogs.map(w => `<div class="wa-log-item"><b>${esc(w.method)}</b> → ${esc(w.phone || 'Client')} <span class="act-time">${esc(fmtTime(w.sentAt))}</span></div>`).join('') : '<p style="font-size:12px;color:var(--mut)">No shares logged for this quote yet.</p>'}
+    `);
+
+    const runShare = method => {
+      const targetPhone = val('waPhone').trim();
+      const text = val('waMsg').trim();
+      if (!text) return toast('Message cannot be empty', 'err');
+      const markSent = !!($('#waMarkSent') && $('#waMarkSent').checked);
+      const out = services.quotations.shareWhatsApp(id, { phone: targetPhone, message: text, markSent, method });
+      if (!out.ok) return toast(out.error, 'err');
+      if (method === 'wa.me') {
+        try { window.open(out.waUrl, '_blank', 'noopener'); } catch { /* ignore popup block */ }
+        toast(`Logged WhatsApp share for ${q.quoteNumber}`);
+      } else {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).catch(() => {});
+        }
+        toast(`Copied & logged WhatsApp share for ${q.quoteNumber}`);
+      }
+      modal.close();
+      renderView();
+    };
+    const openBtn = $('#waOpenBtn'), copyBtn = $('#waCopyBtn');
+    if (openBtn) openBtn.onclick = () => runShare('wa.me');
+    if (copyBtn) copyBtn.onclick = () => runShare('Copied');
+  };
+
+  window.openWhatsAppActivityLog = () => {
+    const logs = services.communication.list(50).filter(l => l.channel === 'WhatsApp');
+    const settings = services.settings.get();
+    modal.open('WhatsApp Quote Activity Log', `
+      <p style="font-size:12px;color:var(--mut)">Unlimited sharing enabled (no credit lock).${settings.whatsappCounterEnabled ? ` Optional manual counter: <b>${Number(settings.whatsappShareCount) || 0}</b>.` : ' Optional manual counter is off (enable in Settings if desired).'}</p>
+      ${logs.length ? logs.map(l => `
+        <div class="wa-log-item">
+          <b>${esc(l.summary)}</b> · ${pill(l.method)}<br>
+          To: ${esc(l.recipientName)} (${esc(l.phone || '—')}) <span class="act-time">${esc(fmtTime(l.sentAt))}</span>
+        </div>
+      `).join('') : '<p style="font-size:13px;color:var(--mut)">No WhatsApp shares recorded yet. Click "WhatsApp" on any quotation to share and log it.</p>'}
+    `);
+  };
+
   window.qtStatus = (id, status) => {
+    if (runtime.isApiMode()) {
+      runApiAction(() => api.request(`/api/quotations/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: { status } }))
+        .then(ok => { if (ok) { toast(`Quotation marked ${status}`); window.viewQuote(id); } });
+      return;
+    }
     services.quotations.setStatus(id, status);
     toast(`Quotation marked ${status}`);
     window.viewQuote(id);
@@ -1028,14 +1435,24 @@
   window.bookFromQuote = id => {
     const q = services.quotations.get(id);
     if (!q) return;
+    let clashGuard = { hasUnconfirmedClash: () => false };
     modal.open(`Convert ${q.quoteNumber} to Booking`,
       `<p>Total: <b>${INR(q.total)}</b> · Package: ${esc(q.packageName)} v${q.packageVersion}</p>` +
+      fld('Event date', 'bkDate', q.eventDate || todayISO(), 'date') +
+      `<div id="bkClash"></div>` +
       fld('Initial advance received (INR)', 'bk1', String(Math.round(q.total * 0.25)), 'number'),
       'Confirm Booking',
       ({ close, showError }) => {
         const adv = Number(val('bk1'));
-        const res = validate.run([validate.nonNegative(adv, 'Advance'), adv > q.total ? 'Advance cannot exceed quote total.' : '']);
+        const res = validate.run([validate.date(val('bkDate'), 'Event date'), validate.nonNegative(adv, 'Advance'), adv > q.total ? 'Advance cannot exceed quote total.' : '']);
         if (!res.ok) { showError(res.errors); return false; }
+        if (clashGuard.hasUnconfirmedClash()) {
+          showError('Calendar clash on this event date. Pick an alternate date or check "Override & Confirm this date".');
+          return false;
+        }
+        if (val('bkDate') !== q.eventDate && !runtime.isApiMode()) {
+          q.eventDate = val('bkDate');
+        }
         if (runtime.isApiMode()) {
           return submitModalApi(close, showError, () => api.request(`/api/quotations/${encodeURIComponent(id)}/convert`, { method: 'POST', body: { advance: adv } }), 'Quotation converted to booking', () => nv(router.indexOf('Events & Bookings')));
         }
@@ -1045,6 +1462,7 @@
         toast(`Booking ${out.booking.bookingCode} created!`);
         nv(router.indexOf('Events & Bookings'));
       });
+    clashGuard = mountClashChecker({ dateInputId: 'bkDate', boxId: 'bkClash' });
   };
 
   window.exportQuotePdf = id => {
@@ -1083,15 +1501,24 @@
     const custs = services.customers.list();
     const pkgs = services.packages.active();
     if (!custs.length) return toast('Add a customer first');
+    let clashGuard = { hasUnconfirmedClash: () => false };
     modal.open('Add event / booking',
       `<label for="e1">Customer</label><select id="e1">${custs.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>` +
       `<label for="ep">Package</label><select id="ep" onchange="syncAddEvPrice(this.value)">${pkgs.map(p => `<option value="${p.id}">${esc(p.name)} v${p.version} (${INR(p.basePrice)})</option>`).join('')}</select>` +
-      fld('Event name', 'e2') + fld('Location', 'e3', 'Salem') + fld('Date', 'e4', date || '2027-02-14', 'date') + fld('Total amount', 'e5', pkgs[0] ? String(pkgs[0].basePrice) : '150000', 'number') + fld('Advance', 'e6', '50000', 'number'),
+      fld('Event name', 'e2') + fld('Location', 'e3', 'Salem') +
+      fld('Date', 'e4', date || '2027-02-14', 'date') +
+      `<div id="evClash"></div>` +
+      fld('Event timing', 'eTime', '09:00 – 21:00') +
+      fld('Total amount', 'e5', pkgs[0] ? String(pkgs[0].basePrice) : '150000', 'number') + fld('Advance', 'e6', pkgs[0] ? String(Math.round(pkgs[0].basePrice * 0.25)) : '25000', 'number'),
       'Create booking',
       ({ close, showError }) => {
         const total = Number(val('e5')), adv = Number(val('e6'));
         const res = validate.run([validate.required(val('e1'), 'Customer'), validate.required(val('e2'), 'Event name'), validate.date(val('e4'), 'Event date'), validate.nonNegative(total, 'Total amount'), validate.nonNegative(adv, 'Advance'), adv > total ? 'Advance cannot exceed total amount.' : '']);
         if (!res.ok) { showError(res.errors); return false; }
+        if (clashGuard.hasUnconfirmedClash()) {
+          showError('Calendar clash on this event date. Choose an alternate date or check "Override & Confirm this date".');
+          return false;
+        }
         if (runtime.isApiMode()) {
           const pkg = services.packages.get(val('ep'));
           return submitModalApi(close, showError, async () => {
@@ -1101,10 +1528,11 @@
             }
           }, 'Booking & event saved to server');
         }
-        const ev = services.events.create({ customerId: val('e1'), packageId: val('ep'), name: val('e2'), location: val('e3') || 'Salem', total, dates: [{ date: val('e4'), type: 'Wedding' }] }, adv);
+        const ev = services.events.create({ customerId: val('e1'), packageId: val('ep'), name: val('e2'), location: val('e3') || 'Salem', total, dates: [{ date: val('e4'), type: 'Wedding', time: val('eTime') || '09:00 – 21:00' }] }, adv);
         selEv = ev.id; selDate = ev.dates[0].date; ckEv = ev.id;
         toast('Booking & event created'); renderView();
       });
+    clashGuard = mountClashChecker({ dateInputId: 'e4', boxId: 'evClash' });
   };
 
   window.editEv = id => {
@@ -1113,32 +1541,51 @@
     const bk = services.bookings.byEvent(id);
     modal.open('Edit event',
       fld('Event name', 'ev1', e.name) + fld('Location', 'ev2', e.location) + fld('Total amount', 'ev3', e.total, 'number') +
-      (bk ? `<label for="ev4">Booking status</label><select id="ev4">${['Confirmed', 'Tentative', 'Completed', 'Cancelled'].map(s => `<option ${bk.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>` : ''),
+      (bk ? `<label for="ev4">Booking status</label><select id="ev4">${['Confirmed', 'Tentative', 'Completed', 'Cancelled'].map(s => `<option ${bk.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>` +
+        `<label for="evFu">Follow-up status</label><select id="evFu">${['None', 'Scheduled', 'Due Today', 'Overdue', 'Done'].map(s => `<option ${(bk.followUpStatus || 'None') === s ? 'selected' : ''}>${s}</option>`).join('')}</select>` +
+        fld('Follow-up date', 'evFuDate', bk.followUpDate || '', 'date') + fld('Follow-up note', 'evFuNote', bk.followUpNote || '') : ''),
       'Save changes',
-      ({ showError }) => {
+      ({ close, showError }) => {
         const res = validate.run([validate.required(val('ev1'), 'Event name'), validate.nonNegative(val('ev3'), 'Total')]);
         if (!res.ok) { showError(res.errors); return false; }
+        if (runtime.isApiMode()) {
+          return submitModalApi(close, showError, () => api.request(`/api/events/${encodeURIComponent(id)}`, { method: 'PATCH', body: { name: val('ev1'), location: val('ev2'), total: Number(val('ev3')) } }), 'Event updated on server');
+        }
         services.events.update(id, { name: val('ev1'), location: val('ev2'), total: Number(val('ev3')) });
-        if (bk) services.bookings.setStatus(bk.id, val('ev4'));
+        if (bk) {
+          services.bookings.setStatus(bk.id, val('ev4'));
+          services.bookings.updateFollowUp(bk.id, { followUpStatus: val('evFu'), followUpDate: val('evFuDate'), followUpNote: val('evFuNote') });
+        }
         toast('Event updated'); renderView();
       });
   };
 
   window.addEvDate = id => {
+    if (runtime.isApiMode()) return failAction('Multi-date update API is not available yet.');
     const e = services.events.get(id);
     if (!e) return;
+    let clashGuard = { hasUnconfirmedClash: () => false };
     modal.open(`Add date to ${e.name}`,
-      fld('Date', 'ed1', todayISO(), 'date') + `<label for="ed2">Type</label><select id="ed2"><option>Wedding</option><option>Reception</option><option>Engagement</option><option>Pre-wedding</option></select>`,
+      fld('Date', 'ed1', todayISO(), 'date') +
+      `<div id="edClash"></div>` +
+      `<label for="ed2">Type</label><select id="ed2"><option>Wedding</option><option>Reception</option><option>Engagement</option><option>Pre-wedding</option></select>` +
+      fld('Timing', 'ed3', '09:00 – 21:00'),
       'Add date',
       ({ showError }) => {
         const res = validate.run([validate.date(val('ed1'), 'Date')]);
         if (!res.ok) { showError(res.errors); return false; }
-        services.events.addDate(id, val('ed1'), val('ed2'));
+        if (clashGuard.hasUnconfirmedClash()) {
+          showError('Calendar clash on this date. Pick an alternate date or check "Override & Confirm this date".');
+          return false;
+        }
+        services.events.addDate(id, val('ed1'), val('ed2'), val('ed3') || '09:00 – 21:00');
         toast('Event date added'); renderView();
       });
+    clashGuard = mountClashChecker({ dateInputId: 'ed1', boxId: 'edClash', excludeEventId: id });
   };
 
   window.delEv = id => {
+    if (runtime.isApiMode()) return failAction('Event deletion API is not available yet.');
     const e = services.events.get(id);
     if (!e) return;
     modal.confirm('Delete booking & event', `Delete "${e.name}" and its linked booking?`, 'Delete', () => {
@@ -1150,7 +1597,7 @@
     const e = services.events.get(id);
     if (!e) return;
     const bk = services.bookings.byEvent(id);
-    modal.open(e.name, `<p>${bk ? `<b>${esc(bk.bookingCode)}</b> · ` : ''}${esc(services.events.customerName(e))}<br>${esc(e.location)}<br>${e.dates.map(d => `${esc(d.type)} – ${esc(d.date)}`).join('<br>')}<br>Balance ${INR(services.events.balance(e.id))}</p>`);
+    modal.open(e.name, `<p>${bk ? `<b>${esc(bk.bookingCode)}</b> · ${pill(bk.status)} · ` : ''}${pill(services.events.paymentStatus(e.id))}<br>${esc(services.events.customerName(e))} · ${esc(e.location)}<br>${e.dates.map(d => `${esc(d.type)} – ${esc(d.date)} (${esc(d.time || '09:00 – 21:00')})`).join('<br>')}<br>Balance ${INR(services.events.balance(e.id))}</p>`);
   };
 
   // Staff / Crew / Equipment / Tasks / Payments / Settings
@@ -1426,8 +1873,163 @@
     const errBox = $('#serr');
     if (!res.ok) { if (errBox) { errBox.hidden = false; errBox.innerHTML = res.errors.map(esc).join('<br>'); } return; }
     if (errBox) { errBox.hidden = true; errBox.innerHTML = ''; }
-    services.settings.update({ studioName: val('s1'), phone: val('s2'), address: val('s3') });
+    const waCounterEl = $('#s4');
+    services.settings.update({
+      studioName: val('s1'),
+      phone: val('s2'),
+      address: val('s3'),
+      whatsappCounterEnabled: waCounterEl ? !!waCounterEl.checked : false
+    });
     toast('Settings saved');
+    renderView();
+  };
+
+  window.resetWaCounter = () => {
+    services.settings.update({ whatsappShareCount: 0 });
+    toast('Manual WhatsApp counter reset to 0');
+    renderView();
+  };
+
+  // ---------- Cross-Module Reminders Drawer ----------
+  let remEscapeHandler = null;
+
+  function renderRemindersDrawer() {
+    const host = $('#remDrawer');
+    if (!host) return;
+    const counts = services.reminders.counts();
+    const list = services.reminders.list(remTab);
+    const tabs = [
+      ['All', counts.totalActive],
+      ['Enquiries', counts.byModule.Enquiries],
+      ['Calendar', counts.byModule.Calendar],
+      ['Invoices', counts.byModule.Invoices],
+      ['Photo / Editor', counts.byModule['Photo / Editor']]
+    ];
+
+    host.innerHTML = `
+      <div class="drawer" role="dialog" aria-modal="true" aria-label="Cross-Module Reminders">
+        <div class="drawer-head">
+          <div>
+            <h3>Studio Reminders</h3>
+            <small style="color:var(--mut)">${counts.totalActive} active across Enquiries, Calendar, Invoices &amp; Photo/Editor</small>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn sm gold" onclick="addCustomReminderModal()">+ Reminder</button>
+            <button type="button" class="btn sm" onclick="closeRemindersDrawer()" aria-label="Close reminders">✕</button>
+          </div>
+        </div>
+        <div class="drawer-tabs">
+          ${tabs.map(([t, cnt]) => `
+            <button type="button" class="btn sm ${remTab === t ? 'dark' : ''}" onclick="setRemTab('${t}')">
+              ${esc(t)} (${cnt})
+            </button>
+          `).join('')}
+        </div>
+        <div class="drawer-body">
+          ${list.length ? list.map(r => `
+            <div class="rem-card ${r.done ? 'done' : ''}">
+              <div class="rem-card-top">
+                <span class="badge-row" style="margin:0">${pill(r.module)} ${pill(r.done ? 'Done' : r.urgency)}</span>
+                <small style="color:var(--mut)">${esc(r.dueDate || '')}</small>
+              </div>
+              <div style="font-weight:700;font-size:13.5px">${esc(r.title)}</div>
+              <div style="font-size:12px;color:var(--mut);margin-top:3px">${esc(r.detail)}</div>
+              <div class="rem-card-actions">
+                <button type="button" class="btn sm gold" onclick="jumpFromReminder('${esc(r.module)}','${esc(r.targetId || '')}','${esc(r.subTarget || '')}','${esc(r.dueDate || '')}')">${esc(r.actionLabel)}</button>
+                <button type="button" class="btn sm" onclick="toggleReminderDone('${esc(r.key)}')">${r.done ? 'Reopen' : 'Mark Done'}</button>
+                ${r.customId ? `<button type="button" class="btn sm" onclick="delCustomReminder('${esc(r.customId)}')">Delete</button>` : ''}
+              </div>
+            </div>
+          `).join('') : '<div class="card"><p style="margin:0;color:var(--mut)">No reminders in this category.</p></div>'}
+        </div>
+      </div>`;
+  }
+
+  window.openRemindersDrawer = (initialTab = '') => {
+    const host = $('#remDrawer');
+    if (!host) return;
+    if (initialTab) remTab = initialTab;
+    host.hidden = false;
+    renderRemindersDrawer();
+    host.onclick = ev => { if (ev.target === host) closeRemindersDrawer(); };
+    if (remEscapeHandler) document.removeEventListener('keydown', remEscapeHandler);
+    remEscapeHandler = ev => { if (ev.key === 'Escape') closeRemindersDrawer(); };
+    document.addEventListener('keydown', remEscapeHandler);
+  };
+
+  window.closeRemindersDrawer = () => {
+    const host = $('#remDrawer');
+    if (!host || host.hidden) return;
+    host.hidden = true;
+    host.innerHTML = '';
+    if (remEscapeHandler) {
+      document.removeEventListener('keydown', remEscapeHandler);
+      remEscapeHandler = null;
+    }
+  };
+
+  window.setRemTab = tab => { remTab = tab; renderRemindersDrawer(); };
+
+  window.toggleReminderDone = key => {
+    services.reminders.toggleDone(key);
+    updateRemindersBadge();
+    renderRemindersDrawer();
+  };
+
+  window.delCustomReminder = id => {
+    services.reminders.removeCustom(id);
+    updateRemindersBadge();
+    renderRemindersDrawer();
+    toast('Custom reminder removed');
+  };
+
+  window.addCustomReminderModal = () => {
+    modal.open('Add Cross-Module Reminder',
+      `<label for="crMod">Module</label><select id="crMod"><option>Enquiries</option><option>Calendar</option><option>Invoices</option><option>Photo / Editor</option></select>` +
+      fld('Reminder title', 'crTitle') +
+      fld('Details', 'crDetail', '') +
+      fld('Due date', 'crDate', todayISO(), 'date'),
+      'Save Reminder',
+      ({ showError }) => {
+        const res = validate.run([validate.required(val('crTitle'), 'Title'), validate.date(val('crDate'), 'Due date')]);
+        if (!res.ok) { showError(res.errors); return false; }
+        services.reminders.addCustom({
+          module: val('crMod'),
+          title: val('crTitle'),
+          detail: val('crDetail'),
+          dueDate: val('crDate')
+        });
+        updateRemindersBadge();
+        renderRemindersDrawer();
+        toast('Reminder added');
+      });
+  };
+
+  window.jumpFromReminder = (moduleName, targetId, subTarget, dueDate) => {
+    closeRemindersDrawer();
+    if (moduleName === 'Enquiries') {
+      nv(router.indexOf('Enquiries'));
+      if (targetId && services.enquiries.get(targetId)) window.viewEnq(targetId);
+      return;
+    }
+    if (moduleName === 'Calendar') {
+      if (dueDate && /^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+        const [yy, mm] = dueDate.split('-').map(Number);
+        if (yy && mm) calM = new Date(yy, mm - 1, 1);
+      }
+      nv(router.indexOf('Calendar'));
+      return;
+    }
+    if (moduleName === 'Invoices') {
+      nv(router.indexOf('Payments & Invoices'));
+      return;
+    }
+    if (moduleName === 'Photo / Editor') {
+      if (subTarget === 'album') { nv(router.indexOf('Album Management')); return; }
+      if (subTarget === 'video') { nv(router.indexOf('Video Editing')); return; }
+      if (targetId && services.events.get(targetId)) photoEv = targetId;
+      nv(router.indexOf('Photo Management'));
+    }
   };
 
   window.exportBackupJson = () => {
@@ -1505,6 +2107,7 @@
   };
 
   window.editPartner = id => {
+    if (runtime.isApiMode()) return failAction('Partner edit API is not available yet.');
     const p = services.partners.get(id);
     if (!p) return;
     modal.open(`Edit ${p.kind}: ${p.name}`,
@@ -1521,6 +2124,7 @@
   };
 
   window.togglePartner = id => {
+    if (runtime.isApiMode()) return failAction('Partner status toggle API is not available yet.');
     const p = services.partners.toggleStatus(id);
     if (p) { toast(`${p.name} marked ${p.status}`); renderView(); }
   };
@@ -1574,12 +2178,18 @@
   window.addBlackoutModal = partnerId => {
     const p = services.partners.get(partnerId);
     if (!p) return;
+    if (runtime.isApiMode() && p.kind !== 'Freelancer') {
+      return failAction(`Blackout API is available for Freelancers only.`);
+    }
     modal.open(`Add unavailability – ${p.name}`,
       fld('Start date', 'b1', todayISO(), 'date') + fld('End date', 'b2', todayISO(), 'date') + fld('Reason', 'b3', 'Booked elsewhere'),
       'Save blackout',
-      ({ showError }) => {
+      ({ close, showError }) => {
         const res = validate.run([validate.date(val('b1'), 'Start date'), validate.date(val('b2'), 'End date'), val('b2') < val('b1') ? 'End date cannot be before start date.' : '']);
         if (!res.ok) { showError(res.errors); return false; }
+        if (runtime.isApiMode()) {
+          return submitModalApi(close, showError, () => api.request(`/api/freelancers/${encodeURIComponent(partnerId)}/availability`, { method: 'POST', body: { startDate: val('b1'), endDate: val('b2'), reason: val('b3') } }), 'Blackout saved to server');
+        }
         const out = services.partners.addBlackout(partnerId, val('b1'), val('b2'), val('b3'));
         if (out.overlappingAssignments && out.overlappingAssignments.length) {
           toast(`Warning: overlaps ${out.overlappingAssignments.length} existing assignment(s)`);
@@ -1591,6 +2201,7 @@
   };
 
   window.remBlackout = (partnerId, blkId) => {
+    if (runtime.isApiMode()) return failAction('Blackout removal API is not available yet.');
     services.partners.removeBlackout(partnerId, blkId);
     toast('Blackout removed');
     window.viewPartner(partnerId);
@@ -1615,9 +2226,9 @@
       `<label for="pa1">Event</label><select id="pa1" onchange="syncAssignDates(this.value)">${evs.map(e => `<option value="${e.id}">${esc(e.name)} (${esc((e.dates[0] || {}).date || '')})</option>`).join('')}</select>` +
       fld('Start date', 'pa2', defStart, 'date') + fld('End date', 'pa3', defEnd, 'date') +
       fld('Role / Deliverable', 'pa4', p.specialty) + fld('Agreed rate (INR)', 'pa5', p.defaultRate, 'number') +
-      `<label style="display:flex;align-items:center;gap:6px;margin-top:10px;font-weight:500"><input type="checkbox" id="pa6" style="width:auto"> Override availability conflict (if any)</label>`,
+      (runtime.isApiMode() ? '' : `<label style="display:flex;align-items:center;gap:6px;margin-top:10px;font-weight:500"><input type="checkbox" id="pa6" style="width:auto"> Override availability conflict (if any)</label>`),
       'Assign',
-      ({ showError }) => {
+      ({ close, showError }) => {
         const res = validate.run([
           validate.date(val('pa2'), 'Start date'),
           validate.date(val('pa3'), 'End date'),
@@ -1625,6 +2236,17 @@
           validate.nonNegative(val('pa5'), 'Agreed rate')
         ]);
         if (!res.ok) { showError(res.errors); return false; }
+        if (runtime.isApiMode()) {
+          const ep = p.kind === 'Editor'
+            ? `/api/editors/${encodeURIComponent(partnerId)}/assignments`
+            : p.kind === 'Vendor'
+              ? `/api/vendors/${encodeURIComponent(partnerId)}/orders`
+              : `/api/freelancers/${encodeURIComponent(partnerId)}/assignments`;
+          const body = p.kind === 'Vendor'
+            ? { eventId: val('pa1'), orderDate: val('pa2'), dueDate: val('pa3'), description: val('pa4'), agreedRate: Number(val('pa5')) }
+            : { eventId: val('pa1'), startDate: val('pa2'), endDate: val('pa3'), role: val('pa4'), agreedRate: Number(val('pa5')) };
+          return submitModalApi(close, showError, () => api.request(ep, { method: 'POST', body }), `${p.name} assigned on server`);
+        }
         const allowOverride = !!($('#pa6') && $('#pa6').checked);
         const out = services.partners.assign({
           partnerId, eventId: val('pa1'), date: val('pa2'), endDate: val('pa3'),
@@ -1640,6 +2262,13 @@
   };
 
   window.completePartnerWork = (assignmentId, partnerId) => {
+    if (runtime.isApiMode()) {
+      const p = services.partners.get(partnerId);
+      if (p && p.kind !== 'Freelancer') return failAction('Completion API is available for Freelancers only.');
+      runApiAction(() => api.request(`/api/freelancers/assignments/${encodeURIComponent(assignmentId)}/complete`, { method: 'POST' }))
+        .then(ok => { if (ok) { toast('Work marked Completed'); window.viewPartner(partnerId); } });
+      return;
+    }
     services.partners.setAssignmentStatus(assignmentId, 'Completed');
     toast('Work marked Completed');
     window.viewPartner(partnerId);
@@ -1647,6 +2276,7 @@
   };
 
   window.cancelPartnerWork = (assignmentId, partnerId) => {
+    if (runtime.isApiMode()) return failAction('Assignment cancellation API is not available yet.');
     services.partners.setAssignmentStatus(assignmentId, 'Cancelled');
     toast('Assignment cancelled');
     window.viewPartner(partnerId);
@@ -1654,6 +2284,7 @@
   };
 
   window.partnerPayModal = (assignmentId, partnerId) => {
+    if (runtime.isApiMode()) return failAction('Partner payout API is not available yet.');
     const a = services.partners.getAssignment(assignmentId);
     const p = services.partners.get(partnerId);
     if (!a || !p) return;
@@ -1707,19 +2338,46 @@
   };
 
   // Customer Portal
+  function closePortal() {
+    const p = $('#portal');
+    if (p) {
+      p.hidden = true;
+      p.innerHTML = '';
+    }
+    const appEl = $('#app');
+    if (appEl) appEl.hidden = false;
+    if ($('#side')) $('#side').classList.remove('open');
+    if (nav[cur] === 'Customer Portal' || cur < 0 || cur >= nav.length) {
+      cur = 0;
+      router.resetIndex(0);
+    }
+    renderView();
+    renderNav();
+    updateModeIndicator();
+    const backFocus = $('#portalBtn');
+    if (backFocus && typeof backFocus.focus === 'function') {
+      try { backFocus.focus(); } catch { /* ignore */ }
+    }
+  }
+  window.closePortal = closePortal;
+
   function openPortal() {
-    const p = $('#portal'); p.hidden = false;
+    const p = $('#portal');
+    if (!p) return;
+    if ($('#side')) $('#side').classList.remove('open');
+    p.hidden = false;
     const ev = services.events.list()[0];
     if (!ev) {
-      p.innerHTML = `<div class="pw"><p><button class="btn" onclick="$('#portal').hidden=1">← Back to admin</button></p>
+      p.innerHTML = `<div class="pw"><p><button type="button" class="btn" id="portalBackBtn" onclick="closePortal()">← Back to admin</button></p>
         <div id="pbody"><div class="card"><h3>MVM Studio – Customer Portal</h3><p>No bookings available yet.</p></div></div></div>`;
       return;
     }
     const cname = services.events.customerName(ev);
-    p.innerHTML = `<div class="pw"><p><button class="btn" onclick="$('#portal').hidden=1">← Back to admin</button></p>
+    p.innerHTML = `<div class="pw"><p><button type="button" class="btn" id="portalBackBtn" onclick="closePortal()">← Back to admin</button></p>
       <div id="pbody"><div class="card"><h3>MVM Studio – Customer login</h3><p>Demo only. No real sign-in.</p>
-      <button class="btn gold" onclick="portalIn()">Enter as ${esc(cname)}</button></div></div></div>`;
+      <button type="button" class="btn gold" onclick="portalIn()">Enter as ${esc(cname)}</button></div></div></div>`;
   }
+  window.openPortal = openPortal;
 
   window.portalIn = () => {
     const e = services.events.list()[0], body = $('#pbody');
@@ -1853,6 +2511,35 @@
     updateModeIndicator();
     window.openAuthModeModal('Session expired. Please sign in again.');
   };
+
+  function handleGlobalRuntimeError(errLike, rawEvent) {
+    if (rawEvent && typeof rawEvent.preventDefault === 'function') {
+      rawEvent.preventDefault();
+    }
+    const isRef = errLike && (errLike.name === 'ReferenceError' || /ReferenceError/i.test(String(errLike.message || errLike)));
+    const rawMsg = (errLike && errLike.message) ? errLike.message : String(errLike || 'Unexpected error');
+    const friendly = isRef
+      ? `UI action error handled safely (${rawMsg}). Navigation remains active.`
+      : rawMsg;
+    try { console.error('[MVM safe error handler]', errLike); } catch { /* ignore */ }
+    failAction(friendly);
+    try {
+      const p = $('#portal');
+      if (p && !p.hidden && !$('#portalBackBtn')) closePortal();
+      renderNav();
+      updateModeIndicator();
+    } catch { /* ignore */ }
+    return true;
+  }
+
+  window.addEventListener('error', ev => {
+    if (!ev) return;
+    handleGlobalRuntimeError(ev.error || { message: ev.message }, ev);
+  });
+  window.addEventListener('unhandledrejection', ev => {
+    if (!ev) return;
+    handleGlobalRuntimeError(ev.reason, ev);
+  });
 
   cur = router.init(idx => { cur = idx; go(); });
   go();
