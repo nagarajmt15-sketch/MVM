@@ -1,0 +1,26 @@
+{
+  "name": "mvm-studio-erp-crm",
+  "version": "0.7.0",
+  "description": "MVM Studio ERP + CRM with modular Node.js/Express backend and PostgreSQL foundation",
+  "private": true,
+  "scripts": {
+    "start": "node server/src/server.js",
+    "dev": "node --watch server/src/server.js",
+    "migrate": "node server/src/db/migrate.js",
+    "migrate:status": "node server/src/db/migrate.js --status",
+    "setup:admins": "node server/src/scripts/setup-admins.js",
+    "test": "node --test server/tests/*.test.js",
+    "test:db": "node --test server/tests/*.db.test.js",
+    "lint:syntax": "node --check core.js && node --check script.js && node --check server/src/server.js && node --check server/src/app.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "helmet": "^8.0.0",
+    "pg": "^8.13.3"
+  }
+}
